@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"purser-hook/internal/fsretry"
 )
 
 type replayGitRunner func(string, []string, time.Duration, string, []byte, map[string]string) ([]byte, error)
@@ -56,7 +58,7 @@ func prepareJobReplay(repoRoot, worktreePath, snapshot, recoveryPath string, res
 		if err != nil {
 			return err
 		}
-		return replaceFile(name, statePath)
+		return fsretry.ReplaceWith(replaceFile, name, statePath)
 	}
 	git := func(dir string, args []string, input []byte, operation string) ([]byte, error) {
 		return run(dir, args, 30*time.Second, operation, input, nil)

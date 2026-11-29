@@ -47,6 +47,32 @@ func TestPrepareJobReplayStagesOnlyWorkerPatchPaths(t *testing.T) {
 	}
 }
 
+func TestPrepareJobReplayRetriesStateReplacement(t *testing.T) {
+	base := gitTempDir(t)
+	repo, worker := filepath.Join(base, "repo"), filepath.Join(base, "worker")
+	snapshot := initReplayRepository(t, repo, "")
+	git(t, repo, "worktree", "add", "--detach", worker, "HEAD")
+	writePatchTestFile(t, filepath.Join(worker, "tracked.txt"), []byte("worker change\n"))
+	writePatchTestFile(t, filepath.Join(repo, "other.txt"), []byte("main change\n"))
+	oldReplace := replaceFile
+	t.Cleanup(func() { replaceFile = oldReplace })
+	attempts := 0
+	replaceFile = func(src, dst string) error {
+		if filepath.Base(dst) == "state.json" && attempts == 0 {
+			attempts++
+			return os.ErrPermission
+		}
+		return os.Rename(src, dst)
+	}
+	result, err := prepareJobReplay(repo, worker, snapshot, filepath.Join(base, "recovery"), nil, runGit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["status"] != "prepared" || attempts != 1 {
+		t.Fatalf("result = %#v, transient replacements = %d", result, attempts)
+	}
+}
+
 func TestPrepareJobReplayMatchesSnapshotOutsideJobPaths(t *testing.T) {
 	base := gitTempDir(t)
 	repo, worker := filepath.Join(base, "repo"), filepath.Join(base, "worker")
