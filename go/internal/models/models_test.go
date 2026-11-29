@@ -97,7 +97,11 @@ func TestDiscoverModelVersionNotDueDoesNotList(t *testing.T) {
 		t.Fatal("listing called when daily check is already recorded")
 		return listingResult{}
 	})
-	writeCheckedState(t, root, today, nil)
+	if err := writeNoticeState(filepath.Join(root, "model-version-notice.json"), noticeState{
+		Checked: map[string]string{noticeKey("codex", "gpt-luna"): today},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, ok := DiscoverModelVersion(t.TempDir()); ok {
 		t.Fatal("unexpected discovery")
 	}
@@ -217,8 +221,9 @@ func TestDiscoverNewerWritesReportAndDailyCheck(t *testing.T) {
 		t.Fatalf("got %q %q %v", current, newer, ok)
 	}
 	state := readStateJSON(t, root)
-	want := map[string]any{"checked_on": nowDate(),
-		"report": map[string]any{"current": "gpt-6-luna", "new": "gpt-6.1-luna", "delivered": false}}
+	report := map[string]any{"current": "gpt-6-luna", "new": "gpt-6.1-luna", "delivered": false}
+	want := map[string]any{"checked_on_by_family": map[string]any{"codex:gpt-luna": nowDate()},
+		"report": report, "reports": map[string]any{"codex:gpt-luna": report}}
 	if !reflect.DeepEqual(state, want) {
 		t.Fatalf("state mismatch\n got: %#v\nwant: %#v", state, want)
 	}
@@ -338,7 +343,8 @@ func TestDiscoverUnavailableListingRecordsCheckWithoutReport(t *testing.T) {
 		t.Fatal("unavailable listing discovered a model")
 	}
 	state := readStateJSON(t, root)
-	if state["report"] != nil || state["checked_on"] != nowDate() {
+	checked, _ := state["checked_on_by_family"].(map[string]any)
+	if state["report"] != nil || checked["codex:gpt-luna"] != nowDate() {
 		t.Fatalf("unexpected state: %#v", state)
 	}
 }
@@ -673,6 +679,11 @@ func TestNewerVersionComparison(t *testing.T) {
 		want       string
 	}{
 		{"gpt-6-luna", []string{"gpt-6.1-luna", "gpt-5-luna", "gpt-6.1-sol"}, "gpt-6.1-luna"},
+		{"gpt-6.1-sol", []string{"gpt-6.2-sol"}, "gpt-6.2-sol"},
+		{"gpt-5.4", []string{"gpt-5.5", "gpt-6.0"}, "gpt-6.0"},
+		{"claude-sonnet-4.5", []string{"claude-sonnet-4.6", "claude-opus-4.9"}, "claude-sonnet-4.6"},
+		{"o3", []string{"o4", "o2"}, "o4"},
+		{"qwen-2.5", []string{"qwen-2.6"}, "qwen-2.6"},
 		{"gemini-3.8-flash-high", []string{"gemini-3.9-pro-high", "gemini-3.9-flash-medium", "gemini-3.9-flash-high"}, "gemini-3.9-flash-high"},
 		{"gemini-3.8-flash-high", []string{"gemini-3.9-pro-high", "gemini-3.9-flash-medium"}, ""},
 		{"gpt-luna", []string{"gpt-7-luna"}, ""},
@@ -803,6 +814,7 @@ func TestCodexResearchCapabilities(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("CODEX_HOME", t.TempDir())
 			oldLookPath, oldRun := lookPath, runListingCommand
 			t.Cleanup(func() { lookPath, runListingCommand = oldLookPath, oldRun })
 			lookPath = func(name string) (string, error) {
@@ -866,6 +878,33 @@ func TestCodexResearchCapabilities(t *testing.T) {
 				t.Fatalf("listing calls = %d, want none when binary is missing", calls)
 			}
 		})
+	}
+}
+
+func TestCodexResearchCapabilitiesUsesFreshModelsCache(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	path := filepath.Join(home, "models_cache.json")
+	data := []byte(`{"models":[{"slug":"gpt-cache","visibility":"list","supported_reasoning_levels":[{"effort":"low"}]}]}`)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	codexListingMemo.Lock()
+	codexListingMemo.key, codexListingMemo.data, codexListingMemo.err = "", nil, nil
+	codexListingMemo.Unlock()
+	oldLookPath, oldRun := lookPath, runListingCommand
+	t.Cleanup(func() {
+		lookPath, runListingCommand = oldLookPath, oldRun
+		codexListingMemo.Lock()
+		codexListingMemo.key, codexListingMemo.data, codexListingMemo.err = "", nil, nil
+		codexListingMemo.Unlock()
+	})
+	lookPath = func(string) (string, error) { return "unused", nil }
+	calls := 0
+	runListingCommand = func(context.Context, *exec.Cmd) ([]byte, error) { calls++; return nil, errors.New("should use cache") }
+	result := CodexResearchCapabilities([]CodexCapabilityCandidate{{Model: "gpt-cache", Effort: "low"}})
+	if result.Unknown || result.Candidates[0].Status != CodexCapabilityAvailable || calls != 0 {
+		t.Fatalf("cache result=%#v command calls=%d", result, calls)
 	}
 }
 

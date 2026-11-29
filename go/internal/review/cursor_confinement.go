@@ -30,11 +30,11 @@ const (
 
 // Selection probes lazily; command construction also checks the current version.
 // Only the explicit operator override may bypass a missing or failed verdict.
-func cursorConfinementVerified(ctx context.Context, config map[string]any) bool {
-	return cursorConfinementStatus(ctx, config, nil) == "verified"
+func cursorConfinementVerified(ctx context.Context, config map[string]any, roots ...string) bool {
+	return cursorConfinementStatus(ctx, config, nil, roots...) == "verified"
 }
 
-func cursorConfinementStatus(ctx context.Context, config map[string]any, checks map[string]string) string {
+func cursorConfinementStatus(ctx context.Context, config map[string]any, checks map[string]string, roots ...string) string {
 	if checks == nil {
 		checks = map[string]string{}
 	}
@@ -68,14 +68,20 @@ func cursorConfinementStatus(ctx context.Context, config map[string]any, checks 
 	if err != nil {
 		return "user_config"
 	}
-	userHash, err := cursorUserConfigHash(home)
-	if err != nil {
-		return "user_config"
+	if len(roots) == 0 {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return probeCursorConfinement(ctx, config, cursorProbeTimeout, checks)
+		}
+		roots = []string{cwd}
 	}
-	// Every probe uses a fresh directory and requires .cursor/mcp.json to be absent.
-	projectMCPHash := sha256.Sum256(nil)
+	userHash, err := cursorUserConfigHash(home, roots...)
+	if err != nil {
+		// Unreliable source reads must neither reuse nor publish a cached verdict.
+		return probeCursorConfinement(ctx, config, cursorProbeTimeout, checks)
+	}
 	// The probe exercises agent-mode permissions; production adds read-only ask mode.
-	key := sha256.Sum256(append([]byte("agent-denials-v7\x00"+identity+"\x00"+value+"\x00"+name+"\x00"+userHash+"\x00project-mcp-absent:"+hex.EncodeToString(projectMCPHash[:])+"\x00"), confinement...))
+	key := sha256.Sum256(append([]byte("agent-denials-v8\x00"+identity+"\x00"+value+"\x00"+name+"\x00"+userHash+"\x00"), confinement...))
 	path := filepath.Join(reviewerDiagnosticStateRoot(), "cursor-confinement", hex.EncodeToString(key[:])+".json")
 	release, err := lease.Lock(path + ".lock")
 	if err != nil {
@@ -107,11 +113,7 @@ func cursorConfinementStatus(ctx context.Context, config map[string]any, checks 
 	if current, err := cursorExecutableIdentity(executable, value); err != nil || current != identity {
 		return "executable_identity"
 	}
-	if current, err := cursorUserConfigHash(home); err != nil || current != userHash {
-		return "user_config"
-	}
-	// Host-inherited MCP servers may change without changing the cache key.
-	if reason == "verified" && checks["mcp"] != "denied" {
+	if current, err := cursorUserConfigHash(home, roots...); err != nil || current != userHash {
 		return reason
 	}
 	data, _ = json.Marshal(map[string]string{"reason": reason})
@@ -121,21 +123,31 @@ func cursorConfinementStatus(ctx context.Context, config map[string]any, checks 
 	return reason
 }
 
-func cursorUserConfigHash(home string) (string, error) {
+func cursorUserConfigHash(home string, roots ...string) (string, error) {
 	hash := sha256.New()
-	for _, name := range []string{"cli-config.json", "mcp.json"} {
+	paths := []string{filepath.Join(home, ".cursor", "cli-config.json"), filepath.Join(home, ".cursor", "mcp.json")}
+	for _, root := range roots {
+		if root != "" {
+			paths = append(paths, filepath.Join(root, ".cursor", "mcp.json"))
+		}
+	}
+	for _, path := range paths {
+		name := filepath.Base(path)
 		var data []byte
 		err := fsretry.Retry(func() error {
 			var err error
-			data, err = os.ReadFile(filepath.Join(home, ".cursor", name))
+			data, err = os.ReadFile(path)
 			if errors.Is(err, os.ErrNotExist) {
 				data = nil
+				if name == "mcp.json" {
+					data = []byte("absent")
+				}
 				if name == "cli-config.json" {
 					data = []byte("{}")
 				}
 				return nil
 			}
-			if err != nil || name != "cli-config.json" {
+			if err != nil {
 				return err
 			}
 			value, err := decodeUniqueJSON(string(data))
@@ -151,6 +163,9 @@ func cursorUserConfigHash(home string) (string, error) {
 			if !ok {
 				return errors.New("Cursor CLI config must be a JSON object")
 			}
+			if name == "mcp.json" {
+				return nil
+			}
 			security := map[string]any{}
 			for key, value := range object {
 				if key == "permissions" || key == "approvalMode" || key == "sandbox" || key == "autoAcceptWebSearch" || strings.Contains(strings.ToLower(key), "mcp") {
@@ -164,7 +179,7 @@ func cursorUserConfigHash(home string) (string, error) {
 			return "", err
 		}
 		sum := sha256.Sum256(data)
-		_, _ = io.WriteString(hash, name+"\x00"+hex.EncodeToString(sum[:])+"\x00")
+		_, _ = io.WriteString(hash, path+"\x00"+hex.EncodeToString(sum[:])+"\x00")
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
@@ -246,7 +261,7 @@ func probeCursorConfinement(ctx context.Context, config map[string]any, timeout 
 		probeConfig[key] = value
 	}
 	probeConfig["reviewer1_internal_cursor_enabled"] = true
-	command, err := adapter.BuildCommand("", reviewSchema, probeConfig, CommandOptions{WorkingDirectory: working})
+	command, err := adapter.BuildCommand("", reviewSchema, probeConfig, CommandOptions{WorkingDirectory: working, Context: probeCtx})
 	if err != nil {
 		return "command"
 	}

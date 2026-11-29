@@ -207,7 +207,7 @@ func TestCursorConfinement(t *testing.T) {
 		}
 		check := func(want bool, calls int) {
 			t.Helper()
-			if got := cursorConfinementVerified(context.Background(), config); got != want {
+			if got := cursorConfinementVerified(context.Background(), config, root, ""); got != want {
 				t.Fatalf("verified = %v, want %v", got, want)
 			}
 			data, _ := os.ReadFile(os.Getenv("CURSOR_CALLS"))
@@ -251,28 +251,28 @@ func TestCursorConfinement(t *testing.T) {
 		check(true, 5)
 		check(true, 5)
 		mcpPath := filepath.Join(home, ".cursor", "mcp.json")
-		if err := os.WriteFile(mcpPath, nil, 0600); err != nil {
+		if err := os.WriteFile(mcpPath, []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		check(true, 5) // Missing and empty MCP files have the same hash.
+		check(true, 6) // Absence and a present MCP file have different hashes.
 		if err := os.WriteFile(mcpPath, []byte(`{"mcpServers":{"demo":{"command":"demo"}}}`), 0600); err != nil {
 			t.Fatal(err)
 		}
-		check(true, 6)
+		check(true, 7)
 		if err := os.Remove(mcpPath); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Mkdir(mcpPath, 0700); err != nil {
 			t.Fatal(err)
 		}
-		check(false, 6) // Unreadable MCP configuration cannot reuse a verdict.
+		check(true, 8) // Unreadable MCP configuration probes without reusing or caching a verdict.
 		if err := os.Remove(mcpPath); err != nil {
 			t.Fatal(err)
 		}
-		check(true, 6)
+		check(true, 8)
 		t.Setenv("CURSOR_VERSION", "fake-v3")
 		// Every inconclusive outcome retries, and can recover on the same key.
-		calls := 6
+		calls := 8
 		for _, mode := range []string{"mcp-list-error", "mcp-list-empty", "mcp-project"} {
 			t.Setenv("CURSOR_MODE", mode)
 			check(false, calls)
@@ -285,7 +285,7 @@ func TestCursorConfinement(t *testing.T) {
 		t.Setenv("CURSOR_MODE", "timeout")
 		t.Setenv("CURSOR_CHILD_EFFECT", filepath.Join(root, "cached-timeout-child-effect"))
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		reason := cursorConfinementStatus(ctx, config, nil)
+		reason := cursorConfinementStatus(ctx, config, nil, root, "")
 		cancel()
 		if reason != "timeout" {
 			t.Fatalf("timeout reason = %s", reason)
@@ -299,20 +299,39 @@ func TestCursorConfinement(t *testing.T) {
 		t.Setenv("CURSOR_MODE", "denied")
 		calls++
 		check(true, calls)
-		calls++
-		check(true, calls) // No-server verdicts must re-probe on every selection.
+		check(true, calls) // The no-server verdict is cached for the user/config hash.
 		after, err := filepath.Glob(cachePattern)
-		if err != nil || len(after) != len(before) {
-			t.Fatalf("no_servers wrote a cache file: %v", err)
+		if err != nil || len(after) != len(before)+1 {
+			t.Fatalf("no_servers verdict was not cached: %v", err)
 		}
 		t.Setenv("CURSOR_MODE", "mcp-denied")
-		calls++
 		check(true, calls)
 		after, err = filepath.Glob(cachePattern)
 		if err != nil || len(after) != len(before)+1 {
-			t.Fatalf("denied MCP verdict was not cached: %v", err)
+			t.Fatalf("cached no-server verdict changed unexpectedly: %v", err)
 		}
+		projectPath := filepath.Join(root, ".cursor", "mcp.json")
+		if err := os.MkdirAll(filepath.Dir(projectPath), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(projectPath, []byte(`{"mcpServers":{"project":{"command":"demo"}}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(projectPath) })
+		calls++
+		check(true, calls) // A newly created project source invalidates no_servers.
+		check(true, calls) // The MCP-denied verdict is still cached.
+		t.Setenv("CURSOR_MODE", "denied")
+		if err := os.WriteFile(projectPath, []byte(`{"mcpServers":`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		calls++
+		check(true, calls) // A torn project source probes but never caches.
+		calls++
 		check(true, calls)
+		if err := os.Remove(projectPath); err != nil {
+			t.Fatal(err)
+		}
 		t.Setenv("CURSOR_VERSION", "fake-v4")
 		t.Setenv("CURSOR_MODE", "write")
 		calls++

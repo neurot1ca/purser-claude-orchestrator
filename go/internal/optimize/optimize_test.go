@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClaudeUserFilesUseActiveConfigDir(t *testing.T) {
@@ -76,6 +77,80 @@ func putJSONL(t *testing.T, path string, records ...map[string]any) {
 		if err := enc.Encode(r); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestServerNameAndRepeatedStreamingUsage(t *testing.T) {
+	if got := serverName("mcp__filesystem__read_file"); got != "filesystem" {
+		t.Fatalf("serverName = %q", got)
+	}
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	putJSONL(t, path,
+		map[string]any{"type": "assistant", "message": map[string]any{"id": "m1", "role": "assistant", "usage": map[string]any{"input_tokens": 10, "output_tokens": 2, "cache_read_input_tokens": 100}, "content": []any{}}},
+		map[string]any{"type": "assistant", "message": map[string]any{"id": "m1", "role": "assistant", "usage": map[string]any{"input_tokens": 20, "output_tokens": 8, "cache_read_input_tokens": 200}, "content": []any{}}},
+	)
+	s, err := readSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.requests) != 1 || s.requests[0].weight != 80 {
+		t.Fatalf("requests = %#v, want one request with weight 80", s.requests)
+	}
+}
+
+func TestSameServerRequiresExactOrDelimitedName(t *testing.T) {
+	for _, tc := range []struct {
+		left, right string
+		want        bool
+	}{
+		{"", "", false}, {"---", "-", false}, {"server", "", false}, {"filesystem", "MCP filesystem", true},
+		{"my-server", "server", true}, {"search-server", "search_server", true},
+		{"filesystem-extra", "filesystem", false},
+	} {
+		if got := sameServer(tc.left, tc.right); got != tc.want {
+			t.Errorf("sameServer(%q, %q) = %v, want %v", tc.left, tc.right, got, tc.want)
+		}
+	}
+}
+
+func TestSkillMatchesStripsSkillPrefix(t *testing.T) {
+	if !skillMatches("skill:document-skills:pdf", "pdf") {
+		t.Fatal("skill: prefix prevented matching the skill name")
+	}
+}
+
+func TestCompactionSettingsStripInlineCommentsOutsideStrings(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".orchestrator"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := "[compaction] # table comment\nenabled = false # disabled\nthreshold_tokens = 1234 # threshold\n"
+	if err := os.WriteFile(filepath.Join(home, ".orchestrator", "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	enabled, threshold := compactionSettings(home)
+	if enabled || threshold != 1234 {
+		t.Fatalf("compactionSettings = (%v, %d), want (false, 1234)", enabled, threshold)
+	}
+	if got := stripTOMLComment(`label = "kept # inside string" # removed`); got != `label = "kept # inside string" ` {
+		t.Fatalf("stripTOMLComment = %q", got)
+	}
+}
+
+func TestAnalyzeSkipsTranscriptBeforeCutoff(t *testing.T) {
+	projects := t.TempDir()
+	path := filepath.Join(projects, "project", "old.jsonl")
+	putJSONL(t, path, map[string]any{"type": "assistant", "message": map[string]any{"id": "old", "role": "assistant", "usage": map[string]any{"input_tokens": 10}}})
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	report, err := Analyze(projects, t.TempDir(), "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := report["sessions"]; got != 0 {
+		t.Fatalf("sessions = %v, want 0", got)
 	}
 }
 

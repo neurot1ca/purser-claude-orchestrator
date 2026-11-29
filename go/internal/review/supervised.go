@@ -74,6 +74,9 @@ func runSupervised(ctx context.Context, args []string, cwd string, env []string,
 		return -1, os.ErrInvalid
 	}
 	if runtime.GOOS == "windows" && (strings.EqualFold(filepath.Ext(args[0]), ".cmd") || strings.EqualFold(filepath.Ext(args[0]), ".ps1")) {
+		if _, err := os.Stat(args[0]); err != nil {
+			return -1, err
+		}
 		// PowerShell invokes either shim while preserving literal argument boundaries.
 		quoted := make([]string, len(args))
 		for i, arg := range args {

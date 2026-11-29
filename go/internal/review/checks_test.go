@@ -301,6 +301,17 @@ func TestRunChecksFingerprintCapFallsBackToStatusOnly(t *testing.T) {
 	}
 }
 
+func TestCheckFingerprintsSkipsDeletedFileOnly(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "kept.txt"), []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fingerprints := checkFingerprints(root, map[string]string{"gone.txt": "D ", "kept.txt": " M"})
+	if len(fingerprints) != 1 || fingerprints["kept.txt"].size != int64(len("content")) {
+		t.Fatalf("fingerprints after deleted file = %#v", fingerprints)
+	}
+}
+
 func TestRunChecksReportsUntrackedAndTrackedChanges(t *testing.T) {
 	for _, tracked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("tracked=%v", tracked), func(t *testing.T) {

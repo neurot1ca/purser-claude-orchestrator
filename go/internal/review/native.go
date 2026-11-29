@@ -214,7 +214,7 @@ func nativeReview(ctx context.Context, pluginRoot string, args map[string]any) (
 			authority = append(authority, value)
 		}
 	}
-	materials, err = BuildMaterials(kwargs["task_id"].(string), kwargs["repo_root"].(string), delta, classification, optionalString("validation_summary"), optionalString("task_objective"), optionalString("acceptance_criteria"), authority)
+	materials, err = BuildMaterialsContext(ctx, kwargs["task_id"].(string), kwargs["repo_root"].(string), delta, classification, optionalString("validation_summary"), optionalString("task_objective"), optionalString("acceptance_criteria"), authority)
 	config, configErr := loadNativeConfig(pluginRoot)
 	if configErr != nil {
 		provider, _ := kwargs["reviewer_agent"].(string)
@@ -230,9 +230,16 @@ func nativeReview(ctx context.Context, pluginRoot string, args map[string]any) (
 	model, _ := kwargs["reviewer_model"].(string)
 	if model == "" {
 		model = RequestedModel(config)
+		if agent != "agy" && model == pinnedModel {
+			model = ""
+		}
 	}
 	if model == "UNAVAILABLE" {
-		model = pinnedModel
+		if agent == "agy" {
+			model = pinnedModel
+		} else {
+			model = ""
+		}
 	}
 	config["reviewer1_model_requested"], config["reviewer1_agent"] = model, agent
 	if effort, ok := kwargs["reviewer_effort"].(string); ok && effort != "" {
@@ -308,7 +315,7 @@ func reviewMaterials(ctx context.Context, materials map[string]any, config map[s
 	if adapterErr != nil {
 		return bridgeOutcome(Unavailable("REVIEWER_ADAPTER_UNAVAILABLE", "No reviewer adapter is registered for "+provider+".", config, provider))
 	}
-	if provider == "cursor" && !cursorConfinementVerified(ctx, config) {
+	if provider == "cursor" && !cursorConfinementVerified(ctx, config, fmt.Sprint(args["repo_root"])) {
 		return bridgeOutcome(Unavailable("REVIEWER_CURSOR_CONFINEMENT_UNVERIFIED", "Cursor reviewer is unavailable until live confinement is verified.", config, provider))
 	}
 	budget := defaultPacketBudget
@@ -376,7 +383,7 @@ func reviewMaterials(ctx context.Context, materials map[string]any, config map[s
 	if err := adapter.ValidateModel(config["reviewer1_model_requested"]); err != nil {
 		return bridgeOutcome(Unavailable(ResponseInvalid, "Reviewer response or configuration was invalid (ValueError): "+err.Error(), config, provider))
 	}
-	options := CommandOptions{WorkingDirectory: working, RepositoryRoot: root}
+	options := CommandOptions{WorkingDirectory: working, RepositoryRoot: root, Context: ctx, ConfinementVerified: provider == "cursor"}
 	prompt := ReviewPrompt(packetPath)
 	if provider == "agy" || provider == "codex" {
 		prompt = reviewerPromptWithPacket(ready.Encoded)

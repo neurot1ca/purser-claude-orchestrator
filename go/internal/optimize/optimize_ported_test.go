@@ -187,7 +187,7 @@ func TestOptimizeWeightedTotalsDedupeMessageID(t *testing.T) {
 	root := t.TempDir()
 	copyOptimizeFixture(t, "weighted_totals.jsonl", filepath.Join(root, "projects"), "s")
 	report := optimizeReport(t, filepath.Join(root, "projects"), root, "", 30)
-	if report["weighted_tokens"] != float64(58) || report["requests"] != 1 {
+	if report["weighted_tokens"] != float64(1047) || report["requests"] != 1 {
 		t.Fatalf("weighted report = %#v", report)
 	}
 }
@@ -379,7 +379,7 @@ func TestOptimizeMCPUseAndDeferredNamesContributeStartupCost(t *testing.T) {
 			count++
 		}
 	}
-	if count != 1 || row.uses != 0 || row.tokensPerRequest < 100 || !row.flagged {
+	if count != 1 || row.uses != 1 || row.tokensPerRequest < 100 || row.flagged {
 		t.Fatalf("MCP startup = %#v", startup)
 	}
 }

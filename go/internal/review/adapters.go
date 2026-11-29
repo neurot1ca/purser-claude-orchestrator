@@ -43,6 +43,8 @@ type Adapter interface {
 type CommandOptions struct {
 	WorkingDirectory, RepositoryRoot string
 	AddDirs, ExtraFlags              []string
+	Context                          context.Context
+	ConfinementVerified              bool
 }
 type ProcessOptions struct {
 	CreationFlags          uint32
@@ -120,7 +122,7 @@ func (a reviewerAdapter) ValidateModel(model any) error {
 	case "codex":
 		if model != nil {
 			value, ok := model.(string)
-			if !ok || strings.TrimSpace(value) == "" {
+			if !ok || value != "" && strings.TrimSpace(value) == "" {
 				return errors.New("Codex reviewer model must be a nonempty string")
 			}
 		}
@@ -154,6 +156,10 @@ func (a reviewerAdapter) BuildCommand(prompt string, schema map[string]any, conf
 	}
 	switch a.provider {
 	case "agy":
+		effort, _ := config["reviewer1_effort"].(string)
+		if effort != "" && effort != "low" && effort != "medium" && effort != "high" {
+			return nil, errors.New("reviewer1_effort must be low, medium or high")
+		}
 		encoded, err := canonicalJSON(schema)
 		if err != nil {
 			return nil, err
@@ -165,6 +171,9 @@ func (a reviewerAdapter) BuildCommand(prompt string, schema map[string]any, conf
 			command = append(command, "--print", prompt, "--output-format", "json")
 		}
 		command = append(command, "--json-schema", string(encoded), "--model", model.(string), "--mode", "plan", "--sandbox")
+		if effort != "" {
+			command = append(command, "--effort", effort)
+		}
 		for _, dir := range options.AddDirs {
 			resolved, err := resolveReviewerPath(dir)
 			if err != nil {
@@ -228,8 +237,14 @@ func (a reviewerAdapter) BuildCommand(prompt string, schema map[string]any, conf
 		return []string{executable, "--setting-sources", "", "--restricted", "--print", "--output-format", "json", "--json-schema", string(encoded),
 			"--model", model.(string), "--effort", effort, prompt, "--tools", "Read,Glob,Grep"}, nil
 	case "cursor":
-		if !cursorConfinementVerified(context.Background(), config) {
-			return nil, errors.New("Cursor reviewer is unavailable until confinement is verified")
+		if !options.ConfinementVerified {
+			ctx := options.Context
+			if ctx == nil {
+				ctx = context.TODO()
+			}
+			if !cursorConfinementVerified(ctx, config, options.WorkingDirectory, options.RepositoryRoot) {
+				return nil, errors.New("Cursor reviewer is unavailable until confinement is verified")
+			}
 		}
 		cwd, err := resolveReviewerPath(options.WorkingDirectory)
 		if err != nil {
@@ -308,7 +323,7 @@ func ReviewerExecutable(config map[string]any, provider string) (string, error) 
 	if executable, ok := config["reviewer1_executable"].(string); ok && filepath.IsAbs(executable) {
 		name := strings.ToLower(filepath.Base(executable))
 		name = strings.TrimSuffix(name, ".exe")
-		if provider == "cursor" && runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" {
 			name = strings.TrimSuffix(name, ".cmd")
 			name = strings.TrimSuffix(name, ".ps1")
 		}

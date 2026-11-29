@@ -99,6 +99,39 @@ func TestInitReviewerOptionsIncludeInstalledClaude(t *testing.T) {
 	}
 }
 
+func TestClaudeReviewerModelAliasesAreAccepted(t *testing.T) {
+	bin := t.TempDir()
+	writeFakeCursorCLI(t, bin, "claude", "Claude Code 1.0\n")
+	t.Setenv("PATH", bin)
+	for _, model := range []string{"haiku", "sonnet", "opus"} {
+		t.Run(model, func(t *testing.T) {
+			if err := validateSelection(options{coder: "codex", reviewer: "claude", reviewerModel: model}, t.TempDir()); err != nil {
+				t.Fatalf("validateSelection rejected %q: %v", model, err)
+			}
+		})
+	}
+}
+
+func TestResolveProjectRootFollowsDirectorySymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "project")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "alias")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveProjectRoot(link)
+	if err != nil || got != want {
+		t.Fatalf("resolveProjectRoot(%q) = %q, %v; want %q", link, got, err, want)
+	}
+}
+
 func writeFakeCursorCLI(t *testing.T, dir, name, output string) {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -1063,7 +1096,11 @@ func TestScaffoldProfileGitignoreWriteFailureIsReported(t *testing.T) {
 	if err := os.WriteFile(ignorePath, []byte("# preserve\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(ignorePath+".lock", 0700); err != nil {
+	artifact, err := gitignoreArtifactPath(ignorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(artifact+".lock", 0700); err != nil {
 		t.Fatal(err)
 	}
 	var errOut bytes.Buffer

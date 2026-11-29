@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"purser-hook/internal/contextio"
@@ -110,14 +111,7 @@ func CodexResearchCapabilities(candidates []CodexCapabilityCandidate) CodexCapab
 	for i, candidate := range candidates {
 		unknown.Candidates[i] = CodexCapability{Candidate: candidate, Status: CodexCapabilityUnknown}
 	}
-	binary, args := listingCommand("codex")
-	if binary == "" {
-		return unknown
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	command := proc.Hide(exec.CommandContext(ctx, binary, args...))
-	output, err := runListingCommand(ctx, command)
+	output, err := codexCapabilityListing()
 	if err != nil {
 		return unknown
 	}
@@ -156,6 +150,55 @@ func CodexResearchCapabilities(candidates []CodexCapabilityCandidate) CodexCapab
 	return result
 }
 
+var codexListingMemo struct {
+	sync.Mutex
+	key  string
+	data []byte
+	err  error
+}
+
+func codexCapabilityListing() ([]byte, error) {
+	home := os.Getenv("CODEX_HOME")
+	if strings.TrimSpace(home) == "" {
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		home = filepath.Join(userHome, ".codex")
+	}
+	cachePath := filepath.Join(expandHome(home), "models_cache.json")
+	info, statErr := os.Stat(cachePath)
+	key := cachePath
+	if statErr == nil {
+		key += ":" + info.ModTime().UTC().Format(time.RFC3339Nano)
+	}
+	codexListingMemo.Lock()
+	defer codexListingMemo.Unlock()
+	if codexListingMemo.key == key {
+		return codexListingMemo.data, codexListingMemo.err
+	}
+	var data []byte
+	err := fsretry.Retry(func() (retryErr error) { data, retryErr = os.ReadFile(cachePath); return retryErr }, 2*time.Second)
+	if err == nil && statErr == nil && time.Since(info.ModTime()) <= 24*time.Hour {
+		if _, parseErr := parseListing("codex", string(data)); parseErr == nil {
+			codexListingMemo.key, codexListingMemo.data, codexListingMemo.err = key, data, nil
+			return data, nil
+		}
+	}
+	binary, args := listingCommand("codex")
+	if binary == "" {
+		err = errors.New("codex executable not found")
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		command := proc.Hide(exec.CommandContext(ctx, binary, args...))
+		proc.ConfigureNoWindow(command)
+		data, err = runListingCommand(ctx, command)
+		cancel()
+	}
+	codexListingMemo.key, codexListingMemo.data, codexListingMemo.err = key, data, err
+	return data, err
+}
+
 // AtLeast accepts the floor or a newer ID in its family.
 func AtLeast(floor, model string) bool {
 	return model == floor || newerVersion(floor, []string{model}) != ""
@@ -190,8 +233,10 @@ var listingID = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 var opencodeID = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 
 type noticeState struct {
-	CheckedOn *string       `json:"checked_on"`
-	Report    *noticeReport `json:"report"`
+	CheckedOn *string                  `json:"checked_on,omitempty"`
+	Report    *noticeReport            `json:"report,omitempty"`
+	Checked   map[string]string        `json:"checked_on_by_family,omitempty"`
+	Reports   map[string]*noticeReport `json:"reports,omitempty"`
 }
 
 type noticeReport struct {
@@ -288,6 +333,15 @@ func discoverModelVersion(repository string, listingTimeout time.Duration) (curr
 	if fallback, valid := config["fallback"].(map[string]any); valid && fallback["agent"] == "cursor" {
 		checks = append(checks, modelCheck{agent: "cursor"})
 	}
+	today := time.Now().UTC().Format("2006-01-02")
+	remaining := checks[:0]
+	firstCurrent, firstNew := "", ""
+	for _, check := range checks {
+		if check.model == "" || state.Checked[noticeKey(check.agent, modelFamily(check.agent, check.model))] != today {
+			remaining = append(remaining, check)
+		}
+	}
+	checks = remaining
 	openCodeNeeded := false
 	for _, check := range checks {
 		if check.agent == "opencode" {
@@ -298,12 +352,8 @@ func discoverModelVersion(repository string, listingTimeout time.Duration) (curr
 	if config["mechanical_opencode_enabled"] != false {
 		openCodeNeeded = true
 	}
-	today := time.Now().UTC().Format("2006-01-02")
 	if openCodeNeeded {
 		refreshOpenCodeListing(cached.Providers, today, listingTimeout)
-	}
-	if state.CheckedOn != nil && *state.CheckedOn == today {
-		return "", "", false
 	}
 	listed := map[string]listingResult{}
 	resolution := readResolutionCache()
@@ -361,6 +411,10 @@ func discoverModelVersion(repository string, listingTimeout time.Duration) (curr
 		if !result.available {
 			continue
 		}
+		key := noticeKey(check.agent, modelFamily(check.agent, check.model))
+		if state.Checked[key] == today {
+			continue
+		}
 		candidate := ResolveLatest(check.agent, check.model)
 		if check.agent == "cursor" {
 			family := cursor.Family(check.model)
@@ -372,36 +426,44 @@ func discoverModelVersion(repository string, listingTimeout time.Duration) (curr
 		if candidate == "" {
 			continue
 		}
-		if candidate == check.model || (state.Report != nil && state.Report.Current == check.model && state.Report.New == candidate && state.Report.Delivered) {
+		report := state.Reports[key]
+		if candidate == check.model || (report != nil && report.Current == check.model && report.New == candidate && report.Delivered) {
 			continue
 		}
-		if state.Report == nil || state.Report.Current != check.model || state.Report.New != candidate {
-			state.Report = &noticeReport{Current: check.model, New: candidate}
+		if report == nil || report.Current != check.model || report.New != candidate {
+			report = &noticeReport{Current: check.model, New: candidate}
+			state.Reports[key] = report
 		}
-		if writeNoticeState(statePath, state) != nil {
-			return "", "", false
+		if firstCurrent == "" {
+			firstCurrent, firstNew = report.Current, report.New
+			state.Report = report // retain the legacy single-slot view
 		}
-		if recordCheck(statePath) != nil {
-			return "", "", false
-		}
-		return check.model, candidate, true
+		state.Checked[key] = today
 	}
 	if family, candidate := newestCatalogModel(cached.Providers); candidate != "" {
-		if state.Report == nil || state.Report.Current != family || state.Report.New != candidate || !state.Report.Delivered {
-			if state.Report == nil || state.Report.Current != family || state.Report.New != candidate {
-				state.Report = &noticeReport{Current: family, New: candidate}
+		agent := catalogAgent(family)
+		key := noticeKey(agent, modelFamily(agent, family))
+		report := state.Reports[key]
+		if state.Checked[key] != today && (report == nil || report.Current != family || report.New != candidate || !report.Delivered) {
+			if report == nil || report.Current != family || report.New != candidate {
+				report = &noticeReport{Current: family, New: candidate}
+				state.Reports[key] = report
 			}
-			if writeNoticeState(statePath, state) != nil {
-				return "", "", false
+			if firstCurrent == "" {
+				firstCurrent, firstNew = report.Current, report.New
+				state.Report = report
 			}
-			if recordCheck(statePath) != nil {
-				return "", "", false
-			}
-			return family, candidate, true
 		}
+		state.Checked[key] = today
 	}
-	_ = recordCheck(statePath)
-	return "", "", false
+	for _, check := range checks {
+		key := noticeKey(check.agent, modelFamily(check.agent, check.model))
+		state.Checked[key] = today
+	}
+	if writeNoticeState(statePath, state) != nil || firstCurrent == "" {
+		return "", "", false
+	}
+	return firstCurrent, firstNew, true
 }
 
 func readResolutionCache() resolutionCache {
@@ -506,8 +568,10 @@ func DiscoverCachedCodexVersion() (current, newer string, ok bool) {
 	defer func() { _ = unlock() }()
 
 	state := readNoticeState(statePath)
-	if state.Report != nil && !state.Report.Delivered {
-		return state.Report.Current, state.Report.New, true
+	for key, report := range state.Reports {
+		if strings.HasPrefix(key, "codex:") && report != nil && !report.Delivered {
+			return report.Current, report.New, true
+		}
 	}
 	candidates, err := cachedCodexModels()
 	if err != nil || len(candidates) == 0 {
@@ -538,13 +602,20 @@ func DiscoverCachedCodexVersion() (current, newer string, ok bool) {
 			continue
 		}
 		seen[model] = true
-		candidate := newerVersion(model, candidates)
-		if candidate == "" || (state.Report != nil && state.Report.Current == model && state.Report.New == candidate && state.Report.Delivered) {
+		key := noticeKey("codex", modelFamily("codex", model))
+		if state.Checked[key] == time.Now().UTC().Format("2006-01-02") {
 			continue
 		}
-		if state.Report == nil || state.Report.Current != model || state.Report.New != candidate {
-			state.Report = &noticeReport{Current: model, New: candidate}
+		candidate := newerVersion(model, candidates)
+		report := state.Reports[key]
+		if candidate == "" || (report != nil && report.Current == model && report.New == candidate && report.Delivered) {
+			continue
 		}
+		if report == nil || report.Current != model || report.New != candidate {
+			report = &noticeReport{Current: model, New: candidate}
+			state.Reports[key] = report
+		}
+		state.Report = report
 		if writeNoticeState(statePath, state) != nil {
 			return "", "", false
 		}
@@ -1153,7 +1224,7 @@ func resolve(path string) string {
 }
 
 func readNoticeState(path string) noticeState {
-	fallback := noticeState{}
+	fallback := noticeState{Checked: map[string]string{}, Reports: map[string]*noticeReport{}}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fallback
@@ -1163,12 +1234,28 @@ func readNoticeState(path string) noticeState {
 		return fallback
 	}
 	_ = json.Unmarshal(raw["checked_on"], &fallback.CheckedOn)
+	_ = json.Unmarshal(raw["checked_on_by_family"], &fallback.Checked)
+	_ = json.Unmarshal(raw["reports"], &fallback.Reports)
+	if fallback.Checked == nil {
+		fallback.Checked = map[string]string{}
+	}
+	if fallback.Reports == nil {
+		fallback.Reports = map[string]*noticeReport{}
+	}
 	var report map[string]json.RawMessage
 	if json.Unmarshal(raw["report"], &report) == nil && report != nil {
 		var current, newVersion string
 		if json.Unmarshal(report["current"], &current) == nil && json.Unmarshal(report["new"], &newVersion) == nil {
 			var delivered bool
 			_ = json.Unmarshal(report["delivered"], &delivered)
+			fallback.Report = &noticeReport{Current: current, New: newVersion, Delivered: delivered}
+		}
+	}
+	if fallback.Report == nil {
+		var current, newVersion string
+		if json.Unmarshal(raw["current"], &current) == nil && json.Unmarshal(raw["new"], &newVersion) == nil && current != "" && newVersion != "" {
+			var delivered bool
+			_ = json.Unmarshal(raw["delivered"], &delivered)
 			fallback.Report = &noticeReport{Current: current, New: newVersion, Delivered: delivered}
 		}
 	}
@@ -1183,6 +1270,12 @@ func readNoticeState(path string) noticeState {
 			}
 		}
 	}
+	if fallback.Report != nil {
+		key := noticeKey(agentForNotice(fallback.Report.Current), modelFamily(agentForNotice(fallback.Report.Current), fallback.Report.Current))
+		if fallback.Reports[key] == nil {
+			fallback.Reports[key] = fallback.Report
+		}
+	}
 	return fallback
 }
 
@@ -1190,11 +1283,54 @@ func writeNoticeState(path string, state noticeState) error {
 	return atomicJSON(path, state)
 }
 
-func recordCheck(path string) error {
-	state := readNoticeState(path)
-	today := time.Now().UTC().Format("2006-01-02")
-	state.CheckedOn = &today
-	return writeNoticeState(path, state)
+func noticeKey(agent, family string) string { return agent + ":" + family }
+
+func modelFamily(agent, model string) string {
+	model = strings.ToLower(model)
+	switch agent {
+	case "codex":
+		if strings.HasPrefix(model, "gpt-") {
+			if strings.HasSuffix(model, "-sol") {
+				return "gpt-sol"
+			}
+			if strings.HasSuffix(model, "-luna") {
+				return "gpt-luna"
+			}
+			return "gpt"
+		}
+	case "agy":
+		if strings.HasPrefix(model, "gemini-") {
+			return "gemini"
+		}
+	case "claude":
+		for _, tier := range []string{"opus", "sonnet", "haiku"} {
+			if strings.Contains(model, tier) {
+				return "claude-" + tier
+			}
+		}
+	}
+	return model
+}
+
+func catalogAgent(family string) string {
+	if strings.HasPrefix(family, "Claude ") {
+		return "claude"
+	}
+	if family == "Gemini" {
+		return "agy"
+	}
+	return "codex"
+}
+
+func agentForNotice(current string) string {
+	value := strings.ToLower(current)
+	if strings.HasPrefix(value, "claude") {
+		return "claude"
+	}
+	if strings.HasPrefix(value, "gemini") {
+		return "agy"
+	}
+	return "codex"
 }
 
 func atomicJSON(path string, value any) (resultErr error) {
@@ -1239,7 +1375,7 @@ func routeModel(route any) string {
 
 func newerVersion(current string, candidates []string) string {
 	base := versionPattern.FindStringSubmatch(current)
-	if len(base) != 4 || base[1] == "" || base[3] == "" || !hasLetter(base[1]+base[3]) {
+	if len(base) != 4 || base[1] == "" || !hasLetter(base[1]+base[3]) {
 		return ""
 	}
 	best := ""

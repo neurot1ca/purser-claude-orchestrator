@@ -77,6 +77,21 @@ func TestReadinessPortedParserAndPacketContracts(t *testing.T) {
 	}
 }
 
+func TestReadinessAcceptsRemovedAndFileLevelCitations(t *testing.T) {
+	criteria := map[string]any{"grounded": true, "acceptance_criteria": "Reject an empty name."}
+	diff := "diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n@@ -5,1 +5,0 @@\n-old validation\n"
+	for _, evidence := range []string{
+		`{"path":"src\\app.py","line":5,"quote":"old validation"}`,
+		`{"path":"src/app.py","line":0,"quote":""}`,
+	} {
+		payload := `{"verdict":"UNMET","criterion":"Reject an empty name.","evidence":[` + evidence + `]}`
+		got := ParseReadinessVerdict(payload, criteria, diff)
+		if got["verdict"] != "UNMET" {
+			t.Errorf("removed or file-level citation %s = %#v", evidence, got)
+		}
+	}
+}
+
 func TestRunReadinessUnavailableModes(t *testing.T) {
 	got, err := RunReadiness(context.Background(), "", ReadinessRequest{Agent: "off", Model: "gemini-3.8-flash-high"}, time.Second)
 	if err != nil || got.Verdict != "UNAVAILABLE" {

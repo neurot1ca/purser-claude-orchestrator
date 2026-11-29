@@ -30,7 +30,7 @@ var usageTokenFields = map[string]bool{
 	"completion_tokens": true, "cached_tokens": true, "cache_read_tokens": true,
 	"cache_write_tokens": true, "thinking_tokens": true,
 }
-var jsonFence = regexp.MustCompile("(?s)^\\s*```json\\s*\\r?\\n(.*?)\\r?\\n```\\s*$")
+var jsonFence = regexp.MustCompile("(?s)^\\s*```(?:json)?\\s*\\r?\\n(.*?)\\r?\\n```\\s*$")
 
 type CompletedReview struct {
 	Result, Validation                      string
@@ -410,7 +410,7 @@ func parseEventStream(stdout []byte, provider string, includeMetadata bool) (Par
 		}
 		var event map[string]any
 		if err := decodeJSON([]byte(line), &event); err != nil {
-			return ParsedEnvelope{}, err
+			continue
 		}
 		if event == nil {
 			return ParsedEnvelope{}, fmt.Errorf("%s event was not an object", provider)

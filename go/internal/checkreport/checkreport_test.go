@@ -181,7 +181,50 @@ func TestDisabledReviewerUsesFullReview(t *testing.T) {
 	}
 }
 
+func TestNextStepsSkipsMissingAction(t *testing.T) {
+	got := nextSteps([]Row{{Check: "Reviewer", Status: "WARN"}, {Check: "Project", Status: "FAIL", NextStep: stringPointer("repair")}})
+	if len(got) != 1 || got[0].Number != 1 || got[0].Action != "repair" {
+		t.Fatalf("nextSteps = %#v", got)
+	}
+}
+
+func TestReviewerUsesExecutableForConfiguredAgent(t *testing.T) {
+	pluginRoot := t.TempDir()
+	configPath := filepath.Join(pluginRoot, ".claude", "hooks", "orchestrator", "config.json")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	wrong := filepath.Join(t.TempDir(), executableName("agy"))
+	if err := os.WriteFile(wrong, []byte("fake agy"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config, _ := json.Marshal(map[string]string{"reviewer1_executable": wrong})
+	if err := os.WriteFile(configPath, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	claude := executableName("claude")
+	if err := os.WriteFile(filepath.Join(bin, claude), []byte("fake claude"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	got := reviewerCheck(profile.ResolvedProfile{Roles: profile.Roles{Reviewer: "claude"}}, pluginRoot)
+	if got.Status != "OK" || !strings.Contains(got.Detail, claude) {
+		t.Fatalf("reviewerCheck = %#v; want configured claude executable", got)
+	}
+}
+
+func stringPointer(value string) *string { return &value }
+
+func executableName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
 func TestMissingReviewerExecutableWarnsAndUsesFullReview(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	pluginRoot := t.TempDir()
 	configPath := filepath.Join(pluginRoot, ".claude", "hooks", "orchestrator", "config.json")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0700); err != nil {

@@ -192,7 +192,11 @@ func Run(stdout, stderr io.Writer, args []string) int {
 		fmt.Fprintln(stderr, "purser:init: cannot resolve project directory")
 		return 1
 	}
-	root, _ = filepath.Abs(root)
+	root, err = resolveProjectRoot(root)
+	if err != nil {
+		fmt.Fprintln(stderr, "purser:init: cannot resolve project directory")
+		return 1
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintln(stderr, "purser:init: cannot resolve home directory")
@@ -314,7 +318,7 @@ func detect(home, root string) (map[string]any, error) {
 					a["options"] = cursorModelOptions(models)
 					a["models"] = stringsToAny(models)
 				}
-				results <- detection{name: name, agent: a}
+				results <- detection{name: name, agent: a, models: cursorModelFacts(models)}
 				return
 			}
 			a := agent(name)
@@ -334,6 +338,9 @@ func detect(home, root string) (map[string]any, error) {
 		name, a := result.name, result.agent
 		if name == "cursor" && a["available"] != true {
 			continue
+		}
+		if name == "cursor" {
+			modelSets[name] = result.models
 		}
 		if name != "cursor" && name != "claude" {
 			listing := discovered{models: result.models, reason: result.reason}
@@ -400,7 +407,7 @@ func detect(home, root string) (map[string]any, error) {
 	if claude, _ := agents["claude"].(map[string]any); claude["available"] == true {
 		reviewerOptions = append(reviewerOptions, map[string]any{"agent": "claude", "model": "claude-haiku-5-5", "label": "claude-haiku-5-5", "family": "anthropic"})
 	}
-	for _, name := range []string{"codex", "agy", "opencode"} {
+	for _, name := range []string{"codex", "agy", "opencode", "cursor"} {
 		if name == "codex" {
 			reviewerOptions = append(reviewerOptions, codexReviewerOptions(modelSets[name])...)
 			continue
@@ -591,6 +598,11 @@ func readCursorModels() []string {
 
 func writeCursorModels(ids []string) {
 	path := filepath.Join(stateRootPath(), "model-resolution.json")
+	unlock, err := contextio.LockFile(path + ".lock")
+	if err != nil {
+		return
+	}
+	defer unlock()
 	var cache struct {
 		CheckedOn         string              `json:"checked_on"`
 		OpenCodeAttempted string              `json:"opencode_attempted_on,omitempty"`
@@ -1097,7 +1109,7 @@ func validateSelection(o options, home string) error {
 	}
 	if o.reviewerModel != "" {
 		if o.reviewer == "claude" {
-			if executable("claude") == "" || !strings.HasPrefix(o.reviewerModel, "claude-") {
+			if executable("claude") == "" || !(oneOf(o.reviewerModel, "haiku", "sonnet", "opus") || strings.HasPrefix(o.reviewerModel, "claude-")) {
 				return errors.New("selected Reviewer model is absent from claude models")
 			}
 		} else if o.reviewer == "cursor" {
@@ -1113,6 +1125,13 @@ func validateSelection(o options, home string) error {
 		}
 	}
 	return nil
+}
+func resolveProjectRoot(root string) (string, error) {
+	absolute, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(absolute)
 }
 func reviewerModelListed(agent string, listing []map[string]any, requested string) bool {
 	for _, model := range listing {
@@ -1324,7 +1343,7 @@ func setup(out, errOut io.Writer, home, root, configPath string, o options) int 
 			return printError(errOut, planErr)
 		}
 		if stillNeeded {
-			if e = updateLocked(gitignorePath, func(original []byte) ([]byte, error) {
+			if e = updateGitignoreLocked(gitignorePath, func(original []byte) ([]byte, error) {
 				for _, line := range strings.Split(strings.ReplaceAll(string(original), "\r\n", "\n"), "\n") {
 					if line == "/.orchestrator/profile.toml" {
 						return original, nil
@@ -1712,7 +1731,11 @@ func editConfig(text *string, values map[string]any, root string, o options, nl 
 		} else if o.mode != "" || o.model != "" {
 			for _, name := range routeNames(o.coder) {
 				if o.coder == "agy" {
-					routes[name] = map[string]any{"model": o.model, "effort": "medium"}
+					effort := o.effort
+					if effort == "" {
+						effort = "medium"
+					}
+					routes[name] = map[string]any{"model": o.model, "effort": effort}
 				} else if o.coder == "opencode" {
 					routes[name] = o.model
 				} else if o.coder == "cursor" {
@@ -1818,12 +1841,8 @@ func upsert(text, section, key, value, nl string) string {
 	}
 	if len(hits) == 1 {
 		i, j := hits[0], hits[0]+1
-		if section == "trust" && key == "paths" {
-			if _, rhs, ok := strings.Cut(lines[i], "="); ok && strings.HasPrefix(strings.TrimSpace(rhs), "[") {
-				if endArray, valid := tomlArrayEnd(lines, i, end); valid {
-					j = endArray
-				}
-			}
+		if endValue, valid := tomlValueEnd(lines, i, end); valid {
+			j = endValue
 		}
 		lines = append(lines[:i], append([]string{key + " = " + value + nl}, lines[j:]...)...)
 	} else {
@@ -1835,7 +1854,8 @@ func removeCoderRoutes(text string) string {
 	lines := strings.SplitAfter(text, "\n")
 	kept := lines[:0]
 	section, inRoutes := "", false
-	for _, line := range lines {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		trimmed := strings.TrimRight(line, "\r\n")
 		if match := sectionRE.FindStringSubmatch(trimmed); match != nil {
 			section = match[1]
@@ -1849,6 +1869,9 @@ func removeCoderRoutes(text string) string {
 		}
 		if section == "coding" {
 			if match := keyRE.FindStringSubmatch(trimmed); match != nil && match[1] == "routes" {
+				if end, ok := tomlValueEnd(lines, i, len(lines)); ok {
+					i = end - 1
+				}
 				continue
 			}
 		}
@@ -1857,46 +1880,62 @@ func removeCoderRoutes(text string) string {
 	return strings.Join(kept, "")
 }
 func tomlArrayEnd(lines []string, start, limit int) (int, bool) {
+	return tomlValueEnd(lines, start, limit)
+}
+
+func tomlValueEnd(lines []string, start, limit int) (int, bool) {
 	depth := 0
 	var quote rune
-	escaped := false
+	multiline, escaped, complete := false, false, false
 	for i := start; i < limit; i++ {
 		part := lines[i]
 		if i == start {
-			_, rhs, _ := strings.Cut(part, "=")
-			part = rhs
+			_, part, _ = strings.Cut(part, "=")
 		}
-		for _, ch := range part {
+		for j := 0; j < len(part); j++ {
+			ch := rune(part[j])
 			if escaped {
 				escaped = false
 				continue
 			}
-			if quote == '"' && ch == '\\' {
-				escaped = true
-				continue
-			}
 			if quote != 0 {
-				if ch == quote {
+				if quote == '"' && ch == '\\' {
+					escaped = true
+					continue
+				}
+				if multiline && j+2 < len(part) && part[j] == byte(quote) && part[j+1] == byte(quote) && part[j+2] == byte(quote) {
+					quote, multiline = 0, false
+					j += 2
+					continue
+				}
+				if !multiline && ch == quote {
 					quote = 0
 				}
-				continue
-			}
-			if ch == '"' || ch == '\'' {
-				quote = ch
 				continue
 			}
 			if ch == '#' {
 				break
 			}
-			if ch == '[' {
-				depth++
+			if ch == '"' || ch == '\'' {
+				quote = ch
+				if j+2 < len(part) && part[j+1] == byte(ch) && part[j+2] == byte(ch) {
+					multiline = true
+					j += 2
+				}
+				continue
 			}
-			if ch == ']' {
+			switch ch {
+			case '[', '{':
+				depth++
+			case ']', '}':
 				depth--
 				if depth == 0 {
-					return i + 1, true
+					complete = true
 				}
 			}
+		}
+		if quote == 0 && (depth == 0 || complete) {
+			return i + 1, true
 		}
 	}
 	return 0, false

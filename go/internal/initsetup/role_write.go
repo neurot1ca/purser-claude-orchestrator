@@ -2,8 +2,11 @@ package initsetup
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -14,7 +17,28 @@ import (
 var acquireRoleLock = contextio.LockFile
 
 func updateLocked(path string, edit func([]byte) ([]byte, error)) (err error) {
-	unlock, err := acquireRoleLock(path + ".lock")
+	return updateLockedWithArtifacts(path, path+".lock", path, edit)
+}
+
+func updateGitignoreLocked(path string, edit func([]byte) ([]byte, error)) error {
+	artifact, err := gitignoreArtifactPath(path)
+	if err != nil {
+		return err
+	}
+	return updateLockedWithArtifacts(path, artifact+".lock", artifact, edit)
+}
+
+func gitignoreArtifactPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(filepath.Clean(abs))))
+	return filepath.Join(stateRootPath(), "gitignore-"+key), nil
+}
+
+func updateLockedWithArtifacts(path, lockPath, backupPath string, edit func([]byte) ([]byte, error)) (err error) {
+	unlock, err := acquireRoleLock(lockPath)
 	if err != nil {
 		return err
 	}
@@ -33,7 +57,7 @@ func updateLocked(path string, edit func([]byte) ([]byte, error)) (err error) {
 		return err
 	}
 	if len(original) > 0 {
-		if err := backup(path, original); err != nil {
+		if err := backup(backupPath, original); err != nil {
 			return err
 		}
 	}

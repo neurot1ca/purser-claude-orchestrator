@@ -123,7 +123,7 @@ func BuildReviewPacket(materials map[string]any, maxBytes int) PacketBuild {
 	}
 	if len(encoded) > maxBytes {
 		diffBytes := len([]byte(materials["delegated_diff"].(string)))
-		if partial, ok := boundedPartialPacket(packet, maxBytes); ok {
+		if partial, ok := boundedPartialPacket(packet, maxBytes, addedRedactionCount, addedAffectedFiles); ok {
 			return partial
 		}
 		omitted := append([]string(nil), packetFields...)
@@ -135,24 +135,73 @@ func BuildReviewPacket(materials map[string]any, maxBytes int) PacketBuild {
 	return PacketReady{Packet: packet, Encoded: encoded, AddedRedactionCount: addedRedactionCount, AddedAffectedFiles: addedAffectedFiles}
 }
 
-func boundedPartialPacket(packet map[string]string, maxBytes int) (PacketReady, bool) {
+func boundedPartialPacket(packet map[string]string, maxBytes int, redactions int, affected []string) (PacketReady, bool) {
 	const marker = "\n\n[[PARTIAL COVERAGE: bounded diff excerpt; remaining delegated changes omitted. FULL review required.]]"
 	sections := diffFileSections(packet["delegated_diff"])
-	var best PacketReady
-	var selected strings.Builder
+	base := make(map[string]string, len(packet))
+	for key, value := range packet {
+		base[key] = value
+	}
+	base["delegated_diff"] = marker
+	var paths []string
+	pathSet := map[string]bool{}
 	for _, section := range sections {
-		candidate := make(map[string]string, len(packet))
-		for key, value := range packet {
-			candidate[key] = value
-		}
-		candidate["delegated_diff"] = selected.String() + section + marker
-		encoded, err := packetCanonicalJSON(candidate)
-		if err == nil && len(encoded) <= maxBytes {
-			best = PacketReady{Packet: candidate, Encoded: encoded, PartialCoverage: true}
-			selected.WriteString(section)
+		path := strings.TrimSpace(strings.TrimPrefix(strings.SplitN(section, "\n", 2)[0], "diff --git "))
+		paths = append(paths, path)
+		if !pathSet[path] {
+			pathSet[path] = true
 		}
 	}
-	return best, best.Packet != nil
+	var uniquePaths []string
+	for path := range pathSet {
+		uniquePaths = append(uniquePaths, path)
+	}
+	sort.Strings(uniquePaths)
+	base["validation_summary"] += " Omitted diff files due to packet budget: " + strings.Join(uniquePaths, ", ") + "."
+	baseEncoded, err := packetCanonicalJSON(base)
+	if err != nil {
+		return PacketReady{}, false
+	}
+	baseSize := len(baseEncoded)
+	var kept []bool
+	selectedSize := 0
+	var selected strings.Builder
+	for _, section := range sections {
+		var escaped strings.Builder
+		writePythonJSONString(&escaped, section)
+		cost := escaped.Len() - 2
+		if baseSize+selectedSize+cost <= maxBytes {
+			selected.WriteString(section)
+			selectedSize += cost
+			kept = append(kept, true)
+		} else {
+			kept = append(kept, false)
+		}
+	}
+	if selected.Len() == 0 {
+		return PacketReady{}, false
+	}
+	candidate := make(map[string]string, len(packet))
+	for key, value := range packet {
+		candidate[key] = value
+	}
+	candidate["delegated_diff"] = selected.String() + marker
+	var skipped []string
+	skippedSet := map[string]bool{}
+	for i, include := range kept {
+		if !include && !skippedSet[paths[i]] {
+			skippedSet[paths[i]] = true
+			skipped = append(skipped, paths[i])
+		}
+	}
+	if len(skipped) != 0 {
+		candidate["validation_summary"] += " Omitted diff files due to packet budget: " + strings.Join(skipped, ", ") + "."
+	}
+	encoded, err := packetCanonicalJSON(candidate)
+	if err != nil || len(encoded) > maxBytes {
+		return PacketReady{}, false
+	}
+	return PacketReady{Packet: candidate, Encoded: encoded, PartialCoverage: true, AddedRedactionCount: redactions, AddedAffectedFiles: affected}, true
 }
 
 func diffFileSections(diff string) []string {

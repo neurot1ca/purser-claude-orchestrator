@@ -196,6 +196,9 @@ func checkFingerprints(repoRoot string, statuses map[string]string) map[string]f
 		path := filepath.Join(repoRoot, filepath.FromSlash(relative))
 		info, err := os.Stat(path)
 		if err != nil {
+			if strings.Contains(statuses[relative], "D") {
+				continue
+			}
 			return nil
 		}
 		if info.IsDir() {

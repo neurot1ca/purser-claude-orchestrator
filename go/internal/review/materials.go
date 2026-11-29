@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -34,10 +36,10 @@ func init() {
 // ValidateConfig applies the Reviewer config checks performed by reviewer.py.
 func ValidateConfig(config map[string]any) error {
 	model, ok := config["reviewer1_model_requested"].(string)
-	if !ok || model == "" {
+	agent, hasAgent := config["reviewer1_agent"]
+	if (!ok || model == "") && agent != "codex" {
 		return fmt.Errorf("reviewer1_model_requested must be a non-empty string")
 	}
-	agent, hasAgent := config["reviewer1_agent"]
 	if !hasAgent || agent == "agy" {
 		if err := (reviewerAdapter{"agy"}).ValidateModel(model); err != nil {
 			return err
@@ -72,7 +74,11 @@ func ValidateConfig(config map[string]any) error {
 
 // BuildMaterials recreates the Python reviewer seam's material mapping.
 func BuildMaterials(taskID, repoRoot string, delta, classification map[string]any, validationSummary, taskObjective, acceptanceCriteria *string, authoritySources []any) (map[string]any, error) {
-	paths, diff, err := delegatedDiff(repoRoot, delta, classification)
+	return BuildMaterialsContext(context.Background(), taskID, repoRoot, delta, classification, validationSummary, taskObjective, acceptanceCriteria, authoritySources)
+}
+
+func BuildMaterialsContext(ctx context.Context, taskID, repoRoot string, delta, classification map[string]any, validationSummary, taskObjective, acceptanceCriteria *string, authoritySources []any) (map[string]any, error) {
+	paths, diff, err := delegatedDiffContext(ctx, repoRoot, delta, classification)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +89,7 @@ func BuildMaterials(taskID, repoRoot string, delta, classification map[string]an
 		changed = nil
 	}
 	if len(changed) > 0 {
-		outsideDiff, outsideErr := outOfScopeDiff(repoRoot, delta, changed, paths)
+		outsideDiff, outsideErr := outOfScopeDiffContext(ctx, repoRoot, delta, changed, paths)
 		if outsideErr != nil {
 			return nil, outsideErr
 		}
@@ -169,6 +175,10 @@ func reviewCoverage(delta map[string]any, reviewed []string) ([]string, reviewCo
 }
 
 func outOfScopeDiff(repo string, delta map[string]any, changed, reviewed []string) (string, error) {
+	return outOfScopeDiffContext(context.Background(), repo, delta, changed, reviewed)
+}
+
+func outOfScopeDiffContext(ctx context.Context, repo string, delta map[string]any, changed, reviewed []string) (string, error) {
 	_, coverage := reviewCoverage(map[string]any{"changed_paths": changed}, reviewed)
 	if coverage.unknown || len(coverage.outside) == 0 {
 		return "", nil
@@ -177,7 +187,7 @@ func outOfScopeDiff(repo string, delta map[string]any, changed, reviewed []strin
 	if !ok || baseline == "" {
 		return "", fmt.Errorf("out-of-scope changed files have no baseline head")
 	}
-	diff, err := completePathDiff(repo, baseline, coverage.outside)
+	diff, err := completePathDiffContext(ctx, repo, baseline, coverage.outside)
 	if err != nil {
 		return "", err
 	}
@@ -185,25 +195,28 @@ func outOfScopeDiff(repo string, delta map[string]any, changed, reviewed []strin
 }
 
 func completePathDiff(repo, baseline string, paths []string) (string, error) {
+	return completePathDiffContext(context.Background(), repo, baseline, paths)
+}
+
+func completePathDiffContext(ctx context.Context, repo, baseline string, paths []string) (string, error) {
 	pathspecs := make([]string, len(paths))
 	for i, path := range paths {
 		pathspecs[i] = ":(literal)" + path
 	}
-	args := append([]string{"diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", baseline, "--"}, pathspecs...)
-	stdout, err := runGit(repo, args...)
+	args := []string{"diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", baseline}
+	stdout, err := runGitPathspecs(ctx, repo, args, pathspecs)
 	if err != nil {
 		return "", err
 	}
 	names := linesSet(stdout)
-	args = append([]string{"diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", baseline, "--"}, pathspecs...)
-	tracked, err := runGit(repo, args...)
+	tracked, err := runGitPathspecs(ctx, repo, []string{"diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", baseline}, pathspecs)
 	if err != nil {
 		return "", err
 	}
 	var additions strings.Builder
 	for _, path := range paths {
 		if !names[path] {
-			addition, err := newFileDiff(repo, path)
+			addition, err := newFileDiffContext(ctx, repo, path)
 			if err != nil {
 				return "", err
 			}
@@ -568,25 +581,98 @@ func safeDeltaPaths(delta map[string]any) ([]string, error) {
 func runGit(repo string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	return runGitContext(ctx, repo, args...)
+}
+
+const gitOutputLimit = 8 << 20
+
+func runGitContext(ctx context.Context, repo string, args ...string) (string, error) {
 	cmd := proc.Hide(exec.CommandContext(ctx, gitExecutable, args...))
 	cmd.Dir = repo
 	proc.ConfigureNoWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	output, err := cmd.Output()
+	output, err := limitedGitOutput(cmd)
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("git could not reconstruct the delegated diff")
 	}
-	if err != nil || !utf8.Valid(output) || !utf8.Valid(stderr.Bytes()) {
+	if err != nil || !utf8.Valid(stderr.Bytes()) {
 		return "", fmt.Errorf("git could not reconstruct the delegated diff")
 	}
-	return string(output), nil
+	return strings.ToValidUTF8(string(output), "�"), nil
+}
+
+func limitedGitOutput(cmd *exec.Cmd) ([]byte, error) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		return nil, err
+	}
+	output, readErr := io.ReadAll(io.LimitReader(stdout, gitOutputLimit+1))
+	_, drainErr := io.Copy(io.Discard, stdout)
+	waitErr := cmd.Wait()
+	truncated := len(output) > gitOutputLimit
+	if truncated {
+		output = output[:gitOutputLimit]
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	if drainErr != nil {
+		return nil, drainErr
+	}
+	if truncated {
+		output = append(output, []byte("\n[[GIT OUTPUT TRUNCATED AT 8 MiB]]\n")...)
+	}
+	if waitErr != nil {
+		return output, waitErr
+	}
+	return output, nil
+}
+
+func runGitPathspecs(ctx context.Context, repo string, args, paths []string) (string, error) {
+	var output strings.Builder
+	for len(paths) != 0 {
+		end, size := 0, 0
+		for end < len(paths) && (end == 0 || size+len(paths[end])+1 < 20<<10) {
+			size += len(paths[end]) + 1
+			end++
+		}
+		batch := append(append([]string(nil), args...), "--")
+		batch = append(batch, paths[:end]...)
+		result, err := runGitContext(ctx, repo, batch...)
+		if err != nil {
+			return "", err
+		}
+		if output.Len()+len(result) > gitOutputLimit {
+			remaining := gitOutputLimit - output.Len()
+			if remaining > 0 {
+				output.WriteString(result[:remaining])
+			}
+			output.WriteString("\n[[GIT OUTPUT TRUNCATED AT 8 MiB]]\n")
+			return strings.ToValidUTF8(output.String(), "�"), nil
+		}
+		output.WriteString(result)
+		paths = paths[end:]
+	}
+	return output.String(), nil
 }
 
 func newFileDiff(repo, path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return newFileDiffContext(ctx, repo, path)
+}
+
+func newFileDiffContext(ctx context.Context, repo, path string) (string, error) {
 	current := filepath.Join(repo, filepath.FromSlash(path))
 	resolved, err := filepath.EvalSymlinks(current)
 	root, rootErr := filepath.EvalSymlinks(repo)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Sprintf("DELETED FILE %q: no current content.\n", path), nil
+	}
 	if err != nil || rootErr != nil || !withinPath(resolved, root) {
 		return "", fmt.Errorf("the complete new-file content is unavailable")
 	}
@@ -594,14 +680,12 @@ func newFileDiff(repo, path string) (string, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return "", fmt.Errorf("the complete new-file content is unavailable")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	cmd := proc.Hide(exec.CommandContext(ctx, gitExecutable, "diff", "--binary", "--no-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--", os.DevNull, path))
 	cmd.Dir = repo
 	proc.ConfigureNoWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	output, err := cmd.Output()
+	output, err := limitedGitOutput(cmd)
 	code := 0
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -610,11 +694,11 @@ func newFileDiff(repo, path string) (string, error) {
 			code = -1
 		}
 	}
-	if ctx.Err() != nil || (code != 0 && code != 1) || !utf8.Valid(output) || !utf8.Valid(stderr.Bytes()) {
+	if ctx.Err() != nil || (code != 0 && code != 1) || !utf8.Valid(stderr.Bytes()) {
 		return "", fmt.Errorf("git could not reconstruct the complete new-file addition")
 	}
 	if len(output) > 0 {
-		return string(output), nil
+		return strings.ToValidUTF8(string(output), "�"), nil
 	}
 	if code == 0 && info.Size() == 0 {
 		return fmt.Sprintf("NEW FILE %q: complete current content is empty (0 bytes).\n", path), nil
@@ -688,6 +772,10 @@ func reviewPaths(delta, classification map[string]any) ([]string, error) {
 }
 
 func delegatedDiff(repo string, delta, classification map[string]any) ([]string, string, error) {
+	return delegatedDiffContext(context.Background(), repo, delta, classification)
+}
+
+func delegatedDiffContext(ctx context.Context, repo string, delta, classification map[string]any) ([]string, string, error) {
 	paths, err := reviewPaths(delta, classification)
 	if err != nil {
 		return nil, "", err
@@ -742,8 +830,8 @@ func delegatedDiff(repo string, delta, classification map[string]any) ([]string,
 	for i, p := range paths {
 		pathspecs[i] = ":(literal)" + p
 	}
-	args := append([]string{"ls-tree", "-r", "--name-only", baseline, "--"}, pathspecs...)
-	stdout, err := runGit(repo, args...)
+	args := []string{"ls-tree", "-r", "--name-only", baseline}
+	stdout, err := runGitPathspecs(ctx, repo, args, pathspecs)
 	if err != nil {
 		return nil, "", err
 	}
@@ -764,8 +852,7 @@ func delegatedDiff(repo string, delta, classification map[string]any) ([]string,
 			newAtBaseline[p] = true
 		}
 	}
-	args = append([]string{"diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", baseline, "--"}, pathspecs...)
-	stdout, err = runGit(repo, args...)
+	stdout, err = runGitPathspecs(ctx, repo, []string{"diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", baseline}, pathspecs)
 	if err != nil {
 		return nil, "", err
 	}
@@ -797,8 +884,7 @@ func delegatedDiff(repo string, delta, classification map[string]any) ([]string,
 		}
 		return nil, "", fmt.Errorf("the complete delegated diff is unavailable for: %s", strings.Join(values, ", "))
 	}
-	args = append([]string{"diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", baseline, "--"}, pathspecs...)
-	tracked, err := runGit(repo, args...)
+	tracked, err := runGitPathspecs(ctx, repo, []string{"diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", baseline}, pathspecs)
 	if err != nil {
 		return nil, "", err
 	}
@@ -809,7 +895,7 @@ func delegatedDiff(repo string, delta, classification map[string]any) ([]string,
 	sort.Strings(omittedPaths)
 	var additions strings.Builder
 	for _, p := range omittedPaths {
-		addition, err := newFileDiff(repo, p)
+		addition, err := newFileDiffContext(ctx, repo, p)
 		if err != nil {
 			return nil, "", err
 		}

@@ -67,6 +67,25 @@ func TestCodexEventStreamParsesFinalAgentReview(t *testing.T) {
 	}
 }
 
+func TestEventStreamSkipsNonJSONStdoutLinesAndCRLF(t *testing.T) {
+	response := `{"result":"NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE","validation":"PASS","findings":[]}`
+	textEvent, _ := json.Marshal(map[string]any{"type": "text", "part": map[string]string{"text": response}})
+	stdout := "startup notice\r\n" +
+		string(textEvent) + "\r\n" +
+		`{"type":"step_finish","part":{"reason":"stop"}}` + "\r\n"
+	parsed, err := ParseOpenCodeEnvelope([]byte(stdout), false)
+	if err != nil || parsed.Response["result"] != NoMaterialFinding {
+		t.Fatalf("OpenCode response = %#v, %v", parsed, err)
+	}
+}
+
+func TestParseBareOrUnlabelledFencedResponse(t *testing.T) {
+	response, err := ParseBareOrFencedResponse("```\n{\"result\":\"NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE\",\"validation\":\"PASS\",\"findings\":[]}\n```")
+	if err != nil || response["result"] != NoMaterialFinding {
+		t.Fatalf("unlabelled fenced response = %#v, %v", response, err)
+	}
+}
+
 func TestOpenCodeEnvelopeFailedToolDoesNotInvalidateCompletedResponse(t *testing.T) {
 	valid := `{"result":"NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE","validation":"PASS","findings":[]}`
 	failedTool := `{"type":"tool_use","part":{"state":{"status":"error"}}}`

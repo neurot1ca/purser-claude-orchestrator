@@ -31,10 +31,7 @@ func ReviewerRun(stdout, stderr io.Writer, args []string) int {
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *cwd == "" || action == "list" && (!*jsonOutput || *agentName != "" || *model != "" || *effort != "") || action == "set" && *agentName == "" {
 		return reviewerError(stdout, errors.New("invalid reviewer arguments"))
 	}
-	root, err := filepath.Abs(*cwd)
-	if err == nil {
-		root, err = filepath.EvalSymlinks(root)
-	}
+	root, err := resolveProjectRoot(*cwd)
 	if err != nil {
 		return reviewerError(stdout, err)
 	}
@@ -199,7 +196,7 @@ func reviewerDefault(detected map[string]any, configuredModel, configuredEffort 
 func reviewerChoices(detected map[string]any) []map[string]any {
 	agents, _ := detected["agents"].(map[string]any)
 	choices := []map[string]any{}
-	for _, name := range []string{"codex", "claude", "agy", "opencode"} {
+	for _, name := range []string{"codex", "claude", "agy", "opencode", "cursor"} {
 		info, _ := agents[name].(map[string]any)
 		if info["available"] != true {
 			continue
@@ -346,7 +343,9 @@ func validateReviewerSelection(home, agentName, model, effort string) error {
 	}
 	allowedEffort := false
 	switch agentName {
-	case "agy", "opencode", "cursor":
+	case "agy":
+		allowedEffort = oneOf(effort, "", "low", "medium", "high")
+	case "opencode", "cursor":
 		allowedEffort = effort == ""
 	case "codex":
 		allowedEffort = oneOf(effort, "low", "medium", "high", "xhigh")
@@ -486,7 +485,11 @@ func removeKey(text, section, key, nl string) string {
 	}
 	for i := start + 1; i < end; i++ {
 		if match := keyRE.FindStringSubmatch(strings.TrimRight(lines[i], "\r\n")); match != nil && match[1] == key {
-			lines = append(lines[:i], lines[i+1:]...)
+			endValue := i + 1
+			if end, ok := tomlValueEnd(lines, i, end); ok {
+				endValue = end
+			}
+			lines = append(lines[:i], lines[endValue:]...)
 			break
 		}
 	}

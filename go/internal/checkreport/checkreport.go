@@ -74,15 +74,23 @@ func run(projectRoot, pluginRoot, home string) Report {
 		runRow("Quota", quotaCheck),
 	}
 	report := Report{Checks: checks, NextSteps: []NextStep{}}
+	report.NextSteps = nextSteps(checks)
 	for _, item := range checks {
-		if item.Status == "WARN" || item.Status == "FAIL" {
-			report.NextSteps = append(report.NextSteps, NextStep{Number: len(report.NextSteps) + 1, Check: item.Check, Action: *item.NextStep})
-		}
 		if item.Status == "FAIL" {
 			report.ExitCode = 1
 		}
 	}
 	return report
+}
+
+func nextSteps(checks []Row) []NextStep {
+	steps := []NextStep{}
+	for _, item := range checks {
+		if (item.Status == "WARN" || item.Status == "FAIL") && item.NextStep != nil {
+			steps = append(steps, NextStep{Number: len(steps) + 1, Check: item.Check, Action: *item.NextStep})
+		}
+	}
+	return steps
 }
 
 func hookActivityCheck(home string) Row {
@@ -342,7 +350,7 @@ func reviewerCheck(p profile.ResolvedProfile, pluginRoot string) Row {
 		if err != nil {
 			panic(err)
 		}
-		executable, _ = config["reviewer1_executable"].(string)
+		executable, _ = review.ReviewerExecutable(config, p.Roles.Reviewer)
 	}
 	if executable == "" {
 		if path, err := review.ReviewerExecutable(nil, p.Roles.Reviewer); err == nil {

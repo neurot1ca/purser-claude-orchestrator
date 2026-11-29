@@ -32,6 +32,7 @@ type tool struct {
 type request struct {
 	id     string
 	weight float64
+	usage  map[string]float64
 	chars  int
 	final  bool
 	tools  []tool
@@ -148,7 +149,7 @@ func rendered(record map[string]any) string {
 }
 func serverName(name string) string {
 	m := mcpTool.FindStringSubmatch(name)
-	if len(m) == 2 {
+	if len(m) == 3 {
 		return m[1]
 	}
 	return ""
@@ -163,8 +164,18 @@ func cleanServer(v string) string {
 	return b.String()
 }
 func sameServer(left, right string) bool {
-	l, r := cleanServer(left), cleanServer(right)
-	return l == r || strings.HasSuffix(l, r) || strings.HasSuffix(r, l)
+	l, r := strings.TrimSpace(strings.ToLower(left)), strings.TrimSpace(strings.ToLower(right))
+	if cleanServer(l) == "" || cleanServer(r) == "" {
+		return false
+	}
+	return cleanServer(l) == cleanServer(r) || delimitedSuffix(l, r) || delimitedSuffix(r, l)
+}
+func delimitedSuffix(name, suffix string) bool {
+	return len(name) > len(suffix) && strings.HasSuffix(name, suffix) &&
+		!isServerNameChar(name[len(name)-len(suffix)-1])
+}
+func isServerNameChar(ch byte) bool {
+	return ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9'
 }
 func serverKey(servers map[string]float64, name string) string {
 	for known := range servers {
@@ -453,17 +464,19 @@ func readSession(path string) (session, error) {
 			}
 			index, exists := ids[id]
 			if !exists {
-				usage, _ := message["usage"].(map[string]any)
-				weight := 0.0
-				for key, factor := range weights {
-					weight += number(usage[key]) * factor
-				}
 				index = len(s.requests)
 				ids[id] = index
-				s.requests = append(s.requests, request{id: id, weight: weight, tools: []tool{}})
+				s.requests = append(s.requests, request{id: id, usage: map[string]float64{}, tools: []tool{}})
 				events = append(events, event{kind: "request", index: index})
 			}
 			req := &s.requests[index]
+			usage, _ := message["usage"].(map[string]any)
+			for key, factor := range weights {
+				if value := number(usage[key]); value > req.usage[key] {
+					req.weight += (value - req.usage[key]) * factor
+					req.usage[key] = value
+				}
+			}
 			if blocks, ok := message["content"].([]any); ok {
 				for _, item := range blocks {
 					block, ok := item.(map[string]any)
@@ -835,6 +848,8 @@ func localSources(name, home, repo string) map[string]bool {
 	return out
 }
 func skillMatches(candidate, target string) bool {
+	candidate = strings.TrimPrefix(candidate, "skill:")
+	target = strings.TrimPrefix(target, "skill:")
 	return candidate == target || strings.HasSuffix(candidate, ":"+target) || strings.HasSuffix(target, ":"+candidate)
 }
 func latestScoped(sessions []session, repo string) *session {
@@ -1062,7 +1077,7 @@ func compactionSettings(home string) (bool, int) {
 	}
 	section := false
 	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
+		line = strings.TrimSpace(stripTOMLComment(line))
 		if strings.HasPrefix(line, "[") {
 			section = line == "[compaction]"
 			continue
@@ -1089,6 +1104,34 @@ func compactionSettings(home string) (bool, int) {
 	return enabled, threshold
 }
 
+func stripTOMLComment(line string) string {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote == '"' && ch == '\\' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+		} else if ch == '#' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
 func Analyze(projects, home, repo string, days int) (map[string]any, error) {
 	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	sessions := []session{}
@@ -1096,8 +1139,12 @@ func Analyze(projects, home, repo string, days int) (map[string]any, error) {
 		if walkErr != nil || entry.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return nil
 		}
+		info, err := entry.Info()
+		if err != nil || info.ModTime().Before(cutoff) {
+			return nil
+		}
 		s, err := readSession(path)
-		if err == nil && !s.mtime.Before(cutoff) {
+		if err == nil {
 			sessions = append(sessions, s)
 		}
 		return nil
