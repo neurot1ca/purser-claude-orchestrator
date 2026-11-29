@@ -1,7 +1,8 @@
+import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import { CLAUDE_WAKE_MARKER, cancelClaudeWake, claudeWakeContext, registerClaudeWake } from './quotawake.js'
 
-function engine(on, resetDelay: number) {
+function engine(on: On, resetDelay: number) {
   const clock = mock.clock(on)
   let resetAt = clock.now() + resetDelay
   const submitted: { text: string; context?: readonly string[]; origin?: { kind?: string } }[] = []
@@ -75,7 +76,7 @@ test('attaches hidden context only to a plugin-origin marker', async ($, on) => 
   const markerHooks: ((...args: any[]) => Promise<any>)[] = []
   registerClaudeWake((...args) => { if (args[0] === 'prompt.submit') markerHooks.push(args[2]) })
   const hook = markerHooks[0]!
-  const userMarker = await hook($, { text: CLAUDE_WAKE_MARKER, context: [], origin: { kind: 'user' } }, async e => e)
+  const userMarker = await hook($, { text: CLAUDE_WAKE_MARKER, context: [], origin: { kind: 'composer' } }, async e => e)
   expect(userMarker.context).not.toContain(claudeWakeContext())
   const pluginMarker = await hook($, { text: CLAUDE_WAKE_MARKER, context: [], origin: { kind: 'plugin' } }, async e => e)
   expect(pluginMarker.context).toContain(claudeWakeContext())

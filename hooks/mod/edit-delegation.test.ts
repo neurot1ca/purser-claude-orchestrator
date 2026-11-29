@@ -1,7 +1,8 @@
+import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import { register } from './enforcement.js'
 
-function stub(on, outcome: { exitCode?: number; stdout?: string }, calls: unknown[], logs: string[], worker = '') {
+function stub(on: On, outcome: { exitCode?: number; stdout?: string }, calls: unknown[], logs: string[], worker = '') {
   on('env.get', (_$, e) => ({ value: ({ OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: 'AMD64', PURSER_WORKER: worker })[e.name] }))
   on('session.id', () => ({ value: 'edit-session' }))
   on('session.cwd', () => ({ value: 'C:/repo' }))

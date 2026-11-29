@@ -1,3 +1,4 @@
+import type { EngineInterface, On } from 'claude-code'
 import { platformBinary } from './read.js'
 import { claudeRateLimitResetAt } from './usage.js'
 
@@ -18,7 +19,7 @@ type Wake = { pending: boolean; reset_at?: string; task_id?: string }
 // $ cannot cross a module import, so the helper path is resolved here.
 const binaryPaths = new Map<string, Promise<string>>()
 
-async function helper($): Promise<string> {
+async function helper($: EngineInterface): Promise<string> {
   const [os, ostype, arch, hosttype] = await Promise.all([
     $.env.get('OS'), $.env.get('OSTYPE'), $.env.get('PROCESSOR_ARCHITECTURE'), $.env.get('HOSTTYPE'),
   ])
@@ -43,7 +44,7 @@ async function helper($): Promise<string> {
   return binaryPath
 }
 
-export async function readWake($, cwd: string): Promise<Wake | undefined> {
+export async function readWake($: EngineInterface, cwd: string): Promise<Wake | undefined> {
   const result = await $.process.run([await helper($), 'quota-wake', '--cwd', cwd], { cwd, timeoutMs: 10_000 })
   if (result.exitCode !== 0) return undefined
   try { return JSON.parse(result.stdout) as Wake } catch { return undefined }
@@ -53,7 +54,7 @@ export async function readWake($, cwd: string): Promise<Wake | undefined> {
 let scheduledFor: string | undefined
 let pendingTask: string | undefined | null = null
 
-async function schedule($, cwd: string) {
+async function schedule($: EngineInterface, cwd: string) {
   const wake = await readWake($, cwd)
   if (!wake?.pending || !wake.reset_at || wake.reset_at === scheduledFor) return
   const resetAt = Date.parse(wake.reset_at)
@@ -76,7 +77,7 @@ async function schedule($, cwd: string) {
 }
 
 // Matchers keep these hooks distinct from the auto-compact ones on the same events.
-export function registerQuotaWake(on) {
+export function registerQuotaWake(on: On) {
   on('prompt.submit', { text: QUOTA_WAKE_MARKER }, async ($, e, next) => {
     if (pendingTask === null || e.origin?.kind !== 'plugin') return next(e)
     const context = quotaWakeContext(pendingTask)
@@ -107,7 +108,7 @@ export function cancelClaudeWake() {
 let claudeScheduledFor: number | undefined
 let claudeTimer: { cancel: () => void } | undefined
 
-export function registerClaudeWake(on) {
+export function registerClaudeWake(on: On) {
   on('prompt.submit', { text: CLAUDE_WAKE_MARKER }, async ($, e, next) => {
     if (e.origin?.kind === 'plugin') {
       return next({ ...e, context: [...(e.context ?? []), claudeWakeContext()] })
@@ -121,7 +122,7 @@ export function registerClaudeWake(on) {
   })
 }
 
-async function scheduleClaudeWake($, error: string) {
+async function scheduleClaudeWake($: EngineInterface, error: string) {
   if (error !== 'rate_limit') return
   try {
     const usage = await $.session.usage()

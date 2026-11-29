@@ -2,7 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { main, goBinaryPath } = require('./purser-launcher');
+const { main, goBinaryPath } = require('../bin/purser-launcher');
 
 function fixture(platform, body) {
   const original = Object.getOwnPropertyDescriptor(process, 'platform');

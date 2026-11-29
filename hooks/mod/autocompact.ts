@@ -1,10 +1,11 @@
+import type { EngineInterface, On } from 'claude-code'
 // At the end of a main-loop turn past the compaction advisor's threshold, compact
 // the conversation instead of waiting for the user to type /compact. PreCompact
 // refreshes the handoff note as it does for a typed /compact.
 
 import { stateRoot } from './state-root.js'
 
-async function runtimeStateRoot($): Promise<string | undefined> {
+async function runtimeStateRoot($: EngineInterface): Promise<string | undefined> {
   const os = await $.env.get('OS')
   const [purserState, claudeConfig, home] = await Promise.all([
     $.env.get('PURSER_STATE_DIR'),
@@ -56,7 +57,7 @@ export function resetAutoCompactForTests() {
   pendingWake = undefined
 }
 
-function dropIdleTimer($, reason: string) {
+function dropIdleTimer($: EngineInterface, reason: string) {
   if (!idleTimer) return
   idleGeneration++
   idleTimer.cancel()
@@ -72,7 +73,7 @@ export function thresholdFrom(value: string | undefined): number | undefined {
 }
 
 // Keep a bounded, durable trace because $.ui.log shows nothing when a hook runs late.
-async function trace($, text: string) {
+async function trace($: EngineInterface, text: string) {
   try {
     const stamp = new Date(await $.clock.now()).toISOString()
     const root = await runtimeStateRoot($)
@@ -90,7 +91,7 @@ async function trace($, text: string) {
 }
 
 // Off unless /purser:init recorded the user's yes in the shared state root.
-export async function optedIn($): Promise<boolean> {
+export async function optedIn($: EngineInterface): Promise<boolean> {
   try {
     const root = await runtimeStateRoot($)
     return root !== undefined && JSON.parse(await $.fs.read(`${root.replace(/[\\/]+$/, '')}/auto-compact.json`))?.enabled === true
@@ -108,7 +109,7 @@ export function turnIsRunning(error: unknown): boolean {
   return String(error).includes('a turn is running')
 }
 
-async function log($, text: string) {
+async function log($: EngineInterface, text: string) {
   await trace($, text)
   try { await $.ui.log(`Purser auto-compact: ${text}`) } catch { /* as above */ }
 }
@@ -131,7 +132,7 @@ export function wakeContext(notice: string): string {
 
 // /compact leaves the session idle, so wake it: the next turn carries on with
 // the work that was running.
-async function resume($, before: number) {
+async function resume($: EngineInterface, before: number) {
   try {
     let after = compactedTokens
     compactedTokens = undefined
@@ -153,7 +154,7 @@ async function resume($, before: number) {
 // winding down, so retry a few times. Each attempt is a clock.after timer, not a
 // sleep inside the hook: a timer outlives the turn.complete dispatch, a detached
 // promise does not.
-function compactWhenIdle($, tokens: number, attempt = 0, idleCompact = false) {
+function compactWhenIdle($: EngineInterface, tokens: number, attempt = 0, idleCompact = false) {
   $.clock.after(RETRY_DELAYS_MS[attempt]!, async () => {
     try {
       const result = await $.session.compact()
@@ -187,7 +188,7 @@ function compactWhenIdle($, tokens: number, attempt = 0, idleCompact = false) {
   })
 }
 
-export function registerAutoCompact(on) {
+export function registerAutoCompact(on: On) {
   on('prompt.submit', async ($, e, next) => {
     const isWake = e.text === WAKE_MARKER
     const isPluginWake = isWake && (e.origin?.kind === 'plugin' || (e.origin === undefined && (pendingWake !== undefined || idleCompactNeedsPrompt)))
@@ -230,10 +231,9 @@ export function registerAutoCompact(on) {
       }
       const tokens = (await $.session.usage()).context.tokens
       const cacheReads = e.usage?.cache_read_input_tokens ?? 0
-      const cacheCreation = e.usage?.cache_creation
-      if ((cacheCreation?.ephemeral_1h_input_tokens ?? 0) > 0) cacheTtlMs = LONG_CACHE_TTL_MS
+      if ((e.usage?.ephemeral_1h_input_tokens ?? 0) > 0) cacheTtlMs = LONG_CACHE_TTL_MS
       else if (cacheTtlMs !== LONG_CACHE_TTL_MS) {
-        if ((cacheCreation?.ephemeral_5m_input_tokens ?? 0) > 0) cacheTtlMs = DEFAULT_CACHE_TTL_MS
+        if ((e.usage?.ephemeral_5m_input_tokens ?? 0) > 0) cacheTtlMs = DEFAULT_CACHE_TTL_MS
         else if (inferLongCache && cacheReads > 0) cacheTtlMs = LONG_CACHE_TTL_MS
       }
       const compacting = tokens !== undefined && tokens >= threshold

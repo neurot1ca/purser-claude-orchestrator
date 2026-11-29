@@ -1,3 +1,4 @@
+import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import { preRequest } from './enforcement.js'
 
@@ -5,7 +6,7 @@ const prompt = 'ORCH|task=t1|phase=implementation|route=normal'
 const options = { plugins: [
   {
     name: 'p66-enforcement-observer', tier: 'prepend' as const,
-    register(on) {
+    register(on: On) {
       on('classic.PreToolUse', async ($, e, next) => {
         const result = await next(e)
         await $.ui.toast(`p66-result:${JSON.stringify(result)}`)
@@ -16,13 +17,13 @@ const options = { plugins: [
 ] }
 
 function stubGo(
-  on, stdout: string, calls: string[], toasts: string[],
+  on: On, stdout: string, calls: string[], toasts: string[],
   env: Record<string, string> = { OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: 'AMD64' },
   uname = { exitCode: 1, stdout: '' },
   binary = '/bin/purser-hook-windows-amd64.exe',
-  outcome?: () => { deny?: string; exitCode?: number; stdout?: string } | undefined,
+  outcome?: () => { deny?: string; exitCode?: number; stdout?: string; stderr?: string } | undefined,
   markerWrites: string[] = [],
-  markerOutcome?: () => { deny?: string; exitCode?: number; stdout?: string } | undefined,
+  markerOutcome?: () => { deny?: string; exitCode?: number; stdout?: string; stderr?: string } | undefined,
   toastFailure = false,
 ) {
   on('env.get', (_$, e) => ({ value: env[e.name] }))
@@ -31,35 +32,35 @@ function stubGo(
   on('process.run', (_$, e) => {
     if (e.argv[0] === 'uname') {
       expect(e.argv).toEqual(['uname', '-s', '-m'])
-      expect(e.init.timeoutMs).toBe(1000)
+      expect(e.init!.timeoutMs).toBe(1000)
       return { value: { ...uname, stderr: '' } }
     }
-    expect(e.argv[0].replace(/\\/g, '/').endsWith(binary)).toBe(true)
-    const request = JSON.parse(e.init.stdin)
+    expect(e.argv[0]!.replace(/\\/g, '/').endsWith(binary)).toBe(true)
+    const request = JSON.parse(e.init!.stdin!)
     if (e.argv[1] === 'mcp-handoff') {
       expect(request.hook_event_name).toBe('PreToolUse')
-      expect(e.init.timeoutMs).toBe(10000)
-      calls.push(e.init.stdin)
+      expect(e.init!.timeoutMs).toBe(10000)
+      calls.push(e.init!.stdin)
       const result = outcome?.()
       if (result?.deny) return { deny: result.deny }
       return { value: { exitCode: result?.exitCode ?? 0, stdout: result?.stdout ?? '{"written":true}', stderr: result?.stderr ?? '' } }
     }
     if (request.hook_event_name === 'PostToolUse' || request.hook_event_name === 'PostToolUseFailure') {
       expect(e.argv[1]).toBe('enforce')
-      expect(e.init.timeoutMs).toBe(300000)
+      expect(e.init!.timeoutMs).toBe(300000)
     } else if (request.hook_event_name === 'WriteUndeliveredMarker') {
-      expect(e.init.timeoutMs).toBe(1000)
+      expect(e.init!.timeoutMs).toBe(1000)
     } else {
-      expect(e.init.timeoutMs).toBe(60000)
+      expect(e.init!.timeoutMs).toBe(60000)
     }
     if (request.hook_event_name === 'WriteUndeliveredMarker') {
-      markerWrites.push(e.init.stdin)
-      expect(e.init.timeoutMs).toBe(1000)
+      markerWrites.push(e.init!.stdin)
+      expect(e.init!.timeoutMs).toBe(1000)
       const result = markerOutcome?.()
       if (result?.deny) return { deny: result.deny }
       return { value: { exitCode: result?.exitCode ?? 0, stdout: result?.stdout ?? '{"written":true}', stderr: '' } }
     }
-    calls.push(e.init.stdin)
+    calls.push(e.init!.stdin)
     const result = outcome?.()
     if (result?.deny) return { deny: result.deny }
     return { value: { exitCode: result?.exitCode ?? 0, stdout: result?.stdout ?? stdout, stderr: '' } }
@@ -71,7 +72,7 @@ function stubGo(
   })
 }
 
-function stubToolCall(on, calls: unknown[]) {
+function stubToolCall(on: On, calls: unknown[]) {
   on('tool.call', (_$, e) => { calls.push(e); return { result: JSON.stringify(e) } })
 }
 

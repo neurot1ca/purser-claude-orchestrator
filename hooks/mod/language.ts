@@ -1,7 +1,8 @@
+import type { EngineInterface, On } from 'claude-code'
 import { projectKeyForCwd } from './project-key.js'
 import { stateRoot } from './state-root.js'
 
-export function registerLanguage(on) {
+export function registerLanguage(on: On) {
   on('prompt.compose', async ($, e, next) => {
     const prior = await next(e)
     try {
@@ -19,7 +20,7 @@ export function registerLanguage(on) {
       const handoff = await $.fs.read(`${runtime}/projects/${key}/telemetry/purser-handoff.md`)
       const match = /^[ \t]*User language:[ \t]*([^\r\n]*)/im.exec(handoff)
       if (!match) return prior
-      const language = match[1].trim()
+      const language = match[1]!.trim()
       if (language.toLowerCase() === 'english') return prior
       const text = !language || language.startsWith('<')
         ? 'Reply in the language the user writes in.'

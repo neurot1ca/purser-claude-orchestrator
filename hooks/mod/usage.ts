@@ -1,3 +1,4 @@
+import type { EngineInterface, On } from 'claude-code'
 import { stateRoot } from './state-root.js'
 import { projectKeyForCwd } from './project-key.js'
 import { cachedProjectJobs } from './board.js'
@@ -65,7 +66,7 @@ export function claudeRateLimitResetAt(value: any, now = Date.now()): number | u
   const windows = mapSessionUsage(value, now).quota
   const resets = [windows.fiveHour, windows.sevenDay]
     .filter((window): window is Window => window !== undefined && window.percent >= 100)
-    .map(window => window.resetAt)
+    .map(window => window.resetAt!)
   return resets.length ? Math.max(...resets) : undefined
 }
 
@@ -101,7 +102,7 @@ function quotaPills(quota: Quota, prefix: string, now: number, contextFill?: num
   ] as const) {
     if (!window) continue
     const renewed = window.resetAt === undefined
-    const timeLeft = renewed ? undefined : window.resetAt - now
+    const timeLeft = renewed ? undefined : window.resetAt! - now
     const context = contextFill === undefined ? '' : `; context ${contextFill.toFixed(1)}%`
     pills.push({
       id: `${prefix}-${name}`, label: prefix === 'codex' ? `codex ${name}` : `${icon} ${name}`,
@@ -125,12 +126,12 @@ export function usageGroups(codex: Quota, session: SessionData, now = Date.now()
       icon: '◧', color: '#d97757', percent: session.contextFill,
     })
   }
-  if (claude.length) claude[0].brandMark = 'claude'
+  if (claude.length) claude[0]!.brandMark = 'claude'
   const codexPills = quotaPills(codex, 'codex', now, session.contextFill)
-  if (codexPills.length) codexPills[0].brandMark = 'codex'
+  if (codexPills.length) codexPills[0]!.brandMark = 'codex'
   const groups: Pill[][] = [claude, codexPills]
   const jobs = (files?.jobs ?? []).filter(job => finite(job.startedAt)).map(job => ({
-    ...job, agent: job.servedAgent ?? job.activeAgent, model: job.servedAgent ? job.servedModel : job.model,
+    ...job, startedAt: job.startedAt as number, agent: job.servedAgent ?? job.activeAgent, model: job.servedAgent ? job.servedModel : job.model,
   }))
     .sort((a, b) => b.startedAt - a.startedAt)
   const free = jobs.find(job => job.agent === 'opencode' && job.startedAt * 1000 <= now && now - job.startedAt * 1000 <= 7 * 24 * 60 * 60_000)
@@ -200,7 +201,7 @@ export function pillSvg(pill: Pill, maxWidth = Infinity): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${style}<title>${escapeXml(pill.detail)}</title><rect class="pill" x=".5" y=".5" width="${width - 1}" height="${height - 1}" rx="${(height - 1) / 2}"/>${inner}</svg>`
 }
 
-async function readCodexQuota($, root: string, now: number): Promise<Quota> {
+async function readCodexQuota($: EngineInterface, root: string, now: number): Promise<Quota> {
   try {
     const dir = `${root.replace(/[\\/]+$/, '')}/bundle_artifacts`
     const files = (await $.fs.list(dir)).filter(item => item.kind === 'file' && /^[0-9a-f]{64}\.json$/.test(item.name))
@@ -258,14 +259,14 @@ export function parseSelectedAgents(raw: string): SelectedAgents {
       for (const field of rawValue.slice(1, -1).split(',')) {
         const pair = /^\s*(agent|model|effort)\s*=\s*(.+?)\s*$/.exec(field)
         if (!pair || values.has(`reviewer.selected.${pair[1]}`)) { invalid.add('reviewer'); break }
-        const value = string(pair[2])
+        const value = string(pair[2]!)
         if (!value) { invalid.add('reviewer'); break }
-        values.set(`reviewer.selected.${pair[1]}`, value[1] ?? value[2])
+        values.set(`reviewer.selected.${pair[1]}`, value[1] ?? value[2]!)
       }
     } else if (['roles.coder', 'roles.reviewer', 'coding.coder_agent', 'coding.reviewer1_agent', 'coding.reviewer1_model_requested', 'reviewer.selected.agent', 'reviewer.selected.model'].includes(key)) {
       const value = string(rawValue)
       if (!value || values.has(key)) { invalid.add(key === 'roles.coder' || key === 'coding.coder_agent' ? 'coder' : 'reviewer'); continue }
-      values.set(key, value[1] ?? value[2])
+      values.set(key, value[1] ?? value[2]!)
     }
   }
   const agents = ['codex', 'agy', 'claude', 'opencode', 'cursor']
@@ -284,7 +285,7 @@ export function parseSelectedAgents(raw: string): SelectedAgents {
 
 let selectedCache: { path: string; mtime: number; size: number; selected: SelectedAgents } | undefined
 
-export async function readSelectedAgents($): Promise<SelectedAgents> {
+export async function readSelectedAgents($: EngineInterface): Promise<SelectedAgents> {
   try {
     const os = await $.env.get('OS')
     const home = os === 'Windows_NT' ? await $.env.get('USERPROFILE') : await $.env.get('HOME')
@@ -310,7 +311,7 @@ export async function readSelectedAgents($): Promise<SelectedAgents> {
   } catch { selectedCache = undefined; return {} }
 }
 
-async function runtimeStateRoot($): Promise<string | undefined> {
+async function runtimeStateRoot($: EngineInterface): Promise<string | undefined> {
   const os = await $.env.get('OS')
   const [purserState, claudeConfig, home] = await Promise.all([
     $.env.get('PURSER_STATE_DIR'),
@@ -328,7 +329,7 @@ export function terminalBar(pill: Pill): string | undefined {
   return Array.from({ length: width }, (_, i) => i === tick ? '│' : i < full ? '█' : '░').join('')
 }
 
-function terminalPill(Text, pill: Pill) {
+function terminalPill(Text: ReturnType<EngineInterface['ui']['resolve']>['Text'], pill: Pill) {
   const bar = terminalBar(pill)
   const mark = pill.brandMark === 'claude' ? '✻' : pill.brandMark === 'codex' ? '>_' : undefined
   return Text({ color: pill.color, children: [...(mark ? [mark, ' '] : []), pill.label, ' ', ...(bar ? [bar, ' '] : []), pill.value, ...(pill.countdown ? [' │ ◷ ', pill.countdown] : [])] })
@@ -338,7 +339,7 @@ let timerStarted = false
 let selectedForBar: SelectedAgents = {}
 let selectionPending = false
 
-export function registerUsage(on) {
+export function registerUsage(on: On) {
   on('session.measure', async ($, e, next) => {
     const result = await next(e)
     $.ui.invalidate('ui.render')

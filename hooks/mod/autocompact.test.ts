@@ -1,10 +1,11 @@
+import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import { compactNotice, DEFAULT_THRESHOLD, needsCompactPrompt, registerAutoCompact, resetAutoCompactForTests, RESUME_PROMPT, thresholdFrom, turnIsRunning, WAKE_MARKER, wakeContext } from './autocompact.js'
 
 const TURN = { answer: 'ok', durationMs: 10, isAborted: false, turnId: 't1', reason: 'answer' } as const
 const normalized = (path: string) => path.replace(/\\/g, '/').replace(/(^|:)[A-Za-z]:(?=\/)/g, '$1')
 
-function engine(on, tokens: number, env: Record<string, string> = {}, failures = 0, setting: string | null = '{"enabled": true}', persistWrites = false, compactError = 'a turn is running') {
+function engine(on: On, tokens: number, env: Record<string, string> = {}, failures = 0, setting: string | null = '{"enabled": true}', persistWrites = false, compactError = 'a turn is running') {
   resetAutoCompactForTests()
   const calls = { compacts: 0 }
   const reads: string[] = []
@@ -105,23 +106,23 @@ test('does not re-arm after idle compact until a user prompt completes', async (
   await clock.advance(271_000)
   expect(calls.compacts).toBe(1)
 
-  await $.prompt.submit({ text: WAKE_MARKER })
+  await $.prompt.submit({ text: WAKE_MARKER, wait: true, origin: { kind: 'plugin', name: 'purser' } })
   await $.turn.complete({ ...TURN, turnId: 't-resume' })
   expect(log()).toContain('idle timer not re-armed: no user prompt since idle compact')
   expect(log().match(/idle timer armed at 130000 tokens/g)?.length).toBe(1)
 
-  await $.prompt.submit({ text: 'continue' })
+  await $.prompt.submit({ text: 'continue', wait: true, origin: { kind: 'composer' } })
   await $.turn.complete({ ...TURN, turnId: 't-user-without-asUser' })
   expect(log().match(/idle timer armed at 130000 tokens/g)?.length).toBe(2)
   await clock.advance(271_000)
   expect(calls.compacts).toBe(2)
 
-  await $.prompt.submit({ text: 'continue', asUser: true })
+  await $.prompt.submit({ text: 'continue', wait: true, origin: { kind: 'plugin', name: 'test', asUser: true } })
   await $.turn.complete({ ...TURN, turnId: 't-user' })
   expect(log().match(/idle timer armed at 130000 tokens/g)?.length).toBe(3)
 
   await clock.advance(271_000)
-  await $.prompt.submit({ text: WAKE_MARKER, origin: { kind: 'user' } })
+  await $.prompt.submit({ text: WAKE_MARKER, wait: true, origin: { kind: 'composer' } })
   await $.turn.complete({ ...TURN, turnId: 't-user-marker' })
   expect(log().match(/idle timer armed at 130000 tokens/g)?.length).toBe(4)
 })
@@ -151,7 +152,7 @@ test('a prompt before the cache timer fires prevents compaction', async ($, on) 
   const { calls, clock } = engine(on, 130_000)
   await $.turn.complete(TURN)
   await clock.advance(60_000)
-  await $.prompt.submit({ text: 'continue', asUser: true })
+  await $.prompt.submit({ text: 'continue', wait: true, origin: { kind: 'plugin', name: 'test', asUser: true } })
   await clock.advance(270_000)
   expect(calls.compacts).toBe(0)
 })
@@ -170,7 +171,7 @@ test('a one hour cache write arms the idle timer with the long TTL', async ($, o
   const { calls, clock } = engine(on, 130_000)
   const writes: string[] = []
   on('fs.write', async (_$, e) => { writes.push(e.text); return { value: undefined } })
-  await $.turn.complete({ ...TURN, usage: { model: 'test', input_tokens: 0, output_tokens: 0, cache_creation: { ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 0 } } })
+  await $.turn.complete({ ...TURN, usage: { model: 'test', input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 0 } })
   expect(writes.join('\n')).toContain('idle timer armed at 130000 tokens, TTL 3600000ms')
   await clock.advance(3_299_999)
   expect(calls.compacts).toBe(0)
@@ -184,7 +185,7 @@ test('a one hour cache write arms the idle timer with the long TTL', async ($, o
 
 test('short chained timers reach the one hour cache deadline', async ($, on) => {
   const { calls, clock } = engine(on, 130_000)
-  await $.turn.complete({ ...TURN, usage: { model: 'test', input_tokens: 0, output_tokens: 0, cache_creation: { ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 0 } } })
+  await $.turn.complete({ ...TURN, usage: { model: 'test', input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 0 } })
   for (let minute = 0; minute < 54; minute++) await clock.advance(60_000)
   expect(calls.compacts).toBe(0)
   await clock.advance(60_000)
@@ -196,7 +197,7 @@ test('a five minute cache write keeps the default idle timer TTL', async ($, on)
   const { calls, clock } = engine(on, 130_000)
   const writes: string[] = []
   on('fs.write', async (_$, e) => { writes.push(e.text); return { value: undefined } })
-  await $.turn.complete({ ...TURN, usage: { model: 'test', input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 1, cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 1 } } })
+  await $.turn.complete({ ...TURN, usage: { model: 'test', input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 1, ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 1 } })
   expect(writes.join('\n')).toContain('idle timer armed at 130000 tokens, TTL 300000ms')
   await clock.advance(269_999)
   expect(calls.compacts).toBe(0)
@@ -211,7 +212,7 @@ test('cache writes without a TTL breakdown keep the default idle timer across ca
   on('fs.write', async (_$, e) => { writes.push(e.text); return { value: undefined } })
   await $.turn.complete({ ...TURN, usage: { model: 'test', input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 82_611, cache_creation_input_tokens: 559 } })
   expect(writes[writes.length - 1]).toContain('idle timer armed at 130000 tokens, TTL 300000ms')
-  await $.prompt.submit({ text: 'next', asUser: true })
+  await $.prompt.submit({ text: 'next', wait: true, origin: { kind: 'plugin', name: 'test', asUser: true } })
   await $.turn.complete({ ...TURN, turnId: 't-read', usage: { model: 'test', input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 83_170, cache_creation_input_tokens: 0 } })
   expect(writes[writes.length - 1]).toContain('idle timer armed at 130000 tokens, TTL 300000ms')
   await clock.advance(269_999)
@@ -224,9 +225,9 @@ test('cache writes without a TTL breakdown keep the default idle timer across ca
 test('an aborted turn consumes the pending long-gap inference', async ($, on) => {
   const { calls, clock } = engine(on, 130_000)
   await $.turn.complete(TURN)
-  await $.prompt.submit({ text: 'cancel the pending idle timer', asUser: true })
+  await $.prompt.submit({ text: 'cancel the pending idle timer', wait: true, origin: { kind: 'plugin', name: 'test', asUser: true } })
   await clock.advance(300_001)
-  await $.prompt.submit({ text: 'next', asUser: true })
+  await $.prompt.submit({ text: 'next', wait: true, origin: { kind: 'plugin', name: 'test', asUser: true } })
   await $.turn.complete({ ...TURN, turnId: 't-aborted', reason: 'aborted', isAborted: true, usage: { model: 'test', input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1, cache_creation_input_tokens: 0 } })
   await $.turn.complete({ ...TURN, turnId: 't-later', usage: { model: 'test', input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1, cache_creation_input_tokens: 0 } })
   await clock.advance(269_999)
@@ -239,9 +240,9 @@ test('an aborted turn consumes the pending long-gap inference', async ($, on) =>
 test('infers a one hour cache TTL from cache usage after a long idle gap', async ($, on) => {
   const { calls, clock } = engine(on, 130_000)
   await $.turn.complete(TURN)
-  await $.prompt.submit({ text: 'cancel the pending idle timer', asUser: true })
+  await $.prompt.submit({ text: 'cancel the pending idle timer', wait: true, origin: { kind: 'plugin', name: 'test', asUser: true } })
   await clock.advance(300_001)
-  await $.prompt.submit({ text: 'next', asUser: true })
+  await $.prompt.submit({ text: 'next', wait: true, origin: { kind: 'plugin', name: 'test', asUser: true } })
   await $.turn.complete({ ...TURN, turnId: 't2', usage: { model: 'test', input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1, cache_creation_input_tokens: 0 } })
   await clock.advance(3_299_000)
   expect(calls.compacts).toBe(0)
@@ -340,7 +341,7 @@ test('keeps trying on later turns after every retry failed', async ($, on) => {
 test('a later completed turn can compact after turn-running refusals', async ($, on) => {
   const { calls, clock, logs } = engine(on, 260_000, {}, 3)
   await $.turn.complete(TURN)
-  await $.prompt.submit({ text: 'next turn', asUser: true })
+  await $.prompt.submit({ text: 'next turn', wait: true, origin: { kind: 'plugin', name: 'test', asUser: true } })
   await clock.advance(14_000)
   expect(calls.compacts).toBe(3)
   expect(logs.some(line => line.startsWith('Purser auto-compact:') && line.includes('a turn is running'))).toBe(false)

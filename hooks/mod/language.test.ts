@@ -1,3 +1,4 @@
+import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 const facts = { model: 'claude-sonnet-4-6', promptModel: 'claude-sonnet-4-6', outputStyle: null, tools: [], traits: [], surfaces: [] }
@@ -6,7 +7,7 @@ const prior = { sections: [
   { id: 'fixture:session', text: 'Session context', scope: 'session' },
 ] }
 
-function fixture(on, cwd: string, language: string, root = '/repo', os = 'Linux') {
+function fixture(on: On, cwd: string, language: string, root = '/repo', os = 'Linux') {
   const state = { language, gitCalls: 0, reads: [] as string[], readFailure: false, gitFailure: false }
   mock.env(on, { OS: os, OSTYPE: os === 'Darwin' ? 'darwin' : os === 'Linux' ? 'linux' : '', HOSTTYPE: 'x86_64', PURSER_STATE_DIR: '/state', HOME: '/home', USERPROFILE: 'C:/Users/test' })
   on('session.cwd', () => ({ value: cwd }))

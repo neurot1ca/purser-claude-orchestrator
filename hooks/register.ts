@@ -1,3 +1,4 @@
+import type { EngineInterface, On, ResultOf } from 'claude-code'
 import { buildReadEvent, platformBinary } from './mod/read.js'
 import { mapHookOutput } from './mod/lifecycle.js'
 import type { LifecycleEvent } from './mod/lifecycle.js'
@@ -13,7 +14,7 @@ const reported = new Set<string>()
 const lifecycleReported = new Set<string>()
 let binaryPath: Promise<string> | undefined
 
-async function detectBinary($): Promise<string> {
+async function detectBinary($: EngineInterface): Promise<string> {
   const os = await $.env.get('OS')
   const ostype = await $.env.get('OSTYPE')
   const arch = await $.env.get('PROCESSOR_ARCHITECTURE')
@@ -33,7 +34,12 @@ async function detectBinary($): Promise<string> {
   return `${$.plugin.root}/bin/${platformBinary(goos, goarch)}`
 }
 
-async function lifecycle($, e, next, name: LifecycleEvent) {
+async function lifecycle(
+  $: EngineInterface,
+  e: { session_id: string; cwd: string; transcript_path?: string; transcript_records?: unknown[] },
+  next: (e: unknown) => ResultOf['classic.Stop'] | Promise<ResultOf['classic.Stop']>,
+  name: LifecycleEvent,
+) {
   if (name === 'UserPromptSubmit') cancelClaudeWake()
   const prior = await next(e)
   if (name === 'UserPromptSubmit' || name === 'Stop') $.ui.invalidate('ui.render')
@@ -85,7 +91,7 @@ async function lifecycle($, e, next, name: LifecycleEvent) {
   return { ...prior, additionalContext: [...(prior.additionalContext ?? []), ...mapped.additionalContext!] }
 }
 
-export function register(on) {
+export function register(on: On) {
   registerClaudeWork(on)
   registerUsage(on)
   registerBoard(on)
@@ -123,11 +129,20 @@ export function register(on) {
     return next(e)
   })
 
-  on('classic.UserPromptSubmit', ($, e, next) => lifecycle($, e, next, 'UserPromptSubmit'))
+  on('classic.UserPromptSubmit', async ($, e, next) => {
+    const prior = await next(e)
+    return lifecycle($, e, () => prior, 'UserPromptSubmit').catch(() => prior)
+  })
   on('classic.SessionStart', async ($, e, next) => {
     const prior = await next(e)
-    return lifecycle($, e, () => prior, 'SessionStart')
+    return lifecycle($, e, () => prior, 'SessionStart').catch(() => prior)
   })
-  on('classic.PreCompact', ($, e, next) => lifecycle($, e, next, 'PreCompact'))
-  on('classic.Stop', ($, e, next) => lifecycle($, e, next, 'Stop'))
+  on('classic.PreCompact', async ($, e, next) => {
+    const prior = await next(e)
+    return lifecycle($, e, () => prior, 'PreCompact').catch(() => prior)
+  })
+  on('classic.Stop', async ($, e, next) => {
+    const prior = await next(e)
+    return lifecycle($, e, () => prior, 'Stop').catch(() => prior)
+  })
 }

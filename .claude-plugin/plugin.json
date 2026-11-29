@@ -8,6 +8,12 @@
   "homepage": "https://github.com/neurot1ca/purser-claude-orchestrator",
   "repository": "https://github.com/neurot1ca/purser-claude-orchestrator",
   "license": "MIT OR Apache-2.0",
+  "network": {
+    "hosts": [
+      "api.github.com",
+      "models.dev"
+    ]
+  },
   "keywords": [
     "ai-agents",
     "anthropic",

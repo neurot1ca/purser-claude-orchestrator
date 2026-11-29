@@ -1,3 +1,4 @@
+import type { EngineInterface, On } from 'claude-code'
 type PostEvent = 'PostToolUse' | 'PostToolUseFailure'
 const editTools = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 const shellEditTools = new Set(['Bash', 'PowerShell'])
@@ -62,7 +63,7 @@ function mapPostToolUse(event: PostEvent, stdout: string): {
   }
 }
 
-async function goBinary($): Promise<string> {
+async function goBinary($: EngineInterface): Promise<string> {
   const os = await $.env.get('OS')
   const ostype = await $.env.get('OSTYPE')
   const architecture = await $.env.get('PROCESSOR_ARCHITECTURE')
@@ -87,12 +88,14 @@ async function goBinary($): Promise<string> {
   return `${$.plugin.root}/bin/purser-hook-${osName}-${archName}${osName === 'windows' ? '.exe' : ''}`
 }
 
-async function handlePostToolUse(event: PostEvent, $, e, next) {
+async function handlePostToolUse<E extends { tool_name: string; cwd: string; hookSpecificOutput?: { hookEventName?: string }; tool_response?: unknown }, R extends { additionalContext?: readonly string[] }>(
+  event: PostEvent, $: EngineInterface, e: E, next: (e: E) => R | Promise<R>,
+) {
   const prior = await next(e)
   if (event === 'PostToolUse' && !postToolUseTools.has(e.tool_name)) return prior
   if (event === 'PostToolUseFailure' && !postToolUseFailureTools.has(e.tool_name)) return prior
   if (e.hookSpecificOutput?.hookEventName === event ||
-      e.tool_response?.hookSpecificOutput?.hookEventName === event) return prior
+      (e.tool_response as { hookSpecificOutput?: { hookEventName?: string } } | undefined)?.hookSpecificOutput?.hookEventName === event) return prior
   let failureReason = 'helper could not run'
   try {
     const binary = await goBinary($)
@@ -131,16 +134,16 @@ async function handlePostToolUse(event: PostEvent, $, e, next) {
   }
 }
 
-export function register(on) {
+export function register(on: On) {
   on("classic.PostToolUse", ($, e, next) => handlePostToolUse('PostToolUse', $, e, next))
   on("classic.PostToolUseFailure", ($, e, next) => handlePostToolUse('PostToolUseFailure', $, e, next))
 
   on('classic.PreToolUse', async ($, e, next) => {
-    const guardedEdit = editTools.has(e.tool) || shellEditTools.has(e.tool) && shellWriteShape(e.command)
+    const guardedEdit = editTools.has(e.tool) || shellEditTools.has(e.tool) && shellWriteShape((e as Record<string, unknown>).command)
     if (guardedEdit) {
       let sessionId = ''
       try {
-        if (e.agentId) return next(e)
+        if ((e as Record<string, unknown>).agentId) return next(e)
         if (await $.env.get('PURSER_WORKER') === '1') return next(e)
         const [id, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
         sessionId = id

@@ -1,3 +1,4 @@
+import type { EngineInterface, On } from 'claude-code'
 import { stateRoot } from './state-root.js'
 import { projectKeyForCwd } from './project-key.js'
 
@@ -230,7 +231,7 @@ export function cachedProjectJobs(cwd: string): BoardFiles | undefined {
   return latestJobs?.cwd === cwd ? latestJobs.files : undefined
 }
 
-async function readBoard($, cwd: string): Promise<JobBoard | undefined> {
+async function readBoard($: EngineInterface, cwd: string): Promise<JobBoard | undefined> {
   const os = await $.env.get('OS')
   const [purserState, claudeConfig, home] = await Promise.all([
     $.env.get('PURSER_STATE_DIR'),
@@ -280,7 +281,7 @@ async function readBoard($, cwd: string): Promise<JobBoard | undefined> {
   return renderJobBoard(files, Date.now() / 1000, os === 'Windows_NT')
 }
 
-async function readClaudeWork($, runtime: string, key: string, windows: boolean): Promise<Job[]> {
+async function readClaudeWork($: EngineInterface, runtime: string, key: string, windows: boolean): Promise<Job[]> {
   try {
     const entries = await $.fs.list(`${runtime}/claude_work`)
     const candidates = entries.filter(entry => entry.kind === 'file' && !entry.isLink && typeof entry.size === 'number' && entry.size <= 8192 &&
@@ -365,7 +366,7 @@ const detailsPaneId = 'purser-job-board'
 let latestBoard: { cwd: string; board: JobBoard | undefined } | undefined
 let consecutiveFailures = 0
 
-async function reportOnce($, diagnostic: string) {
+async function reportOnce($: EngineInterface, diagnostic: string) {
   const sessionId = await $.session.id().catch(() => '<unknown>')
   if (reported.has(sessionId)) return
   reported.add(sessionId)
@@ -374,12 +375,12 @@ async function reportOnce($, diagnostic: string) {
   } catch { /* Observability must not block the hook. */ }
 }
 
-async function failedRefresh($, diagnostic: string) {
+async function failedRefresh($: EngineInterface, diagnostic: string) {
   consecutiveFailures++
   if (consecutiveFailures >= 3) await reportOnce($, diagnostic)
 }
 
-export function registerBoard(on) {
+export function registerBoard(on: On) {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const prior = await next(e)
     if (e.props.hasSurvey) return prior

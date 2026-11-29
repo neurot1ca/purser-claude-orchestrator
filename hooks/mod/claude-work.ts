@@ -1,9 +1,10 @@
+import type { EngineInterface, On } from 'claude-code'
 import { platformBinary } from './read.js'
 
 const reported = new Set<string>()
 let binaryPath: Promise<string> | undefined
 
-async function observeClaudeWork($, e) {
+async function observeClaudeWork($: EngineInterface, e: { session_id: string; cwd: string; hook_event_name: string }) {
   const session = typeof e.session_id === 'string' ? e.session_id : '<unknown>'
   try {
     binaryPath ??= (async () => {
@@ -33,13 +34,15 @@ async function observeClaudeWork($, e) {
   }
 }
 
-async function forwardClaudeWork($, e, next) {
+async function forwardClaudeWork<E extends { session_id: string; cwd: string; hook_event_name: string }, R>(
+  $: EngineInterface, e: E, next: (e: E) => R | Promise<R>,
+) {
   const prior = await next(e)
   await observeClaudeWork($, e)
   return prior
 }
 
-export function registerClaudeWork(on) {
+export function registerClaudeWork(on: On) {
   on('classic.SubagentStart', forwardClaudeWork)
   on('classic.SubagentStop', forwardClaudeWork)
   on('classic.SessionEnd', forwardClaudeWork)

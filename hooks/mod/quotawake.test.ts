@@ -1,9 +1,10 @@
+import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import { QUOTA_WAKE_MARKER, quotaWakeContext, readWake } from './quotawake.js'
 
 const TURN = { answer: 'ok', durationMs: 10, isAborted: false, turnId: 't1', reason: 'answer' } as const
 
-function engine(on, wakes: Record<string, unknown>[]) {
+function engine(on: On, wakes: Record<string, unknown>[]) {
   const clock = mock.clock(on)
   mock.env(on, { OS: 'Linux', OSTYPE: 'linux-gnu', HOSTTYPE: 'x86_64', HOME: '/home' })
   const submitted: { text: string; context?: readonly string[] }[] = []
