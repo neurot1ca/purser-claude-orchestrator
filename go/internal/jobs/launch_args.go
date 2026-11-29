@@ -141,6 +141,21 @@ func (a *LaunchArgs) UnmarshalJSON(data []byte) error {
 		}
 		decoded.Config = ordered
 	}
+	for _, alias := range []struct {
+		key   string
+		value **string
+	}{
+		{"approval-policy", &decoded.ApprovalPolicy},
+		{"developer-instructions", &decoded.DeveloperInstructions},
+		{"base-instructions", &decoded.BaseInstructions},
+		{"compact-prompt", &decoded.CompactPrompt},
+	} {
+		if value, ok := fields[alias.key]; ok {
+			if err := json.Unmarshal(value, alias.value); err != nil {
+				return err
+			}
+		}
+	}
 	*a = LaunchArgs(decoded)
 	return nil
 }

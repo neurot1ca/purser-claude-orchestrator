@@ -12,11 +12,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"purser-hook/internal/contextio"
 	"purser-hook/internal/enforce"
+	"purser-hook/internal/fsretry"
 	"purser-hook/internal/learning"
 	"purser-hook/internal/lease"
 	"purser-hook/internal/pluginroot"
@@ -394,6 +396,21 @@ func cleanupJobs(stateRoot, tempRoot string, now time.Time, checkCeiling bool) (
 		retention.Warning(root)
 	}
 	for _, e := range entries {
+		if id, stamp, quarantined := strings.Cut(e.Name(), ".json.corrupt-"); quarantined && !e.IsDir() {
+			// The quarantine timestamp starts a new retention interval; a rename
+			// preserves the original record's (possibly much older) modification time.
+			if seconds, err := strconv.ParseInt(stamp, 10, 64); err == nil && now.Sub(time.Unix(seconds, 0)) >= cleanupRetention {
+				path := filepath.Join(jobsDir, e.Name())
+				if err := fsretry.Retry(func() error { return os.Remove(path) }, time.Second); err == nil || os.IsNotExist(err) {
+					continue
+				}
+			}
+			protected[worktreeKey(filepath.Join(root, "wt", id))] = true
+			if len(id) > 12 {
+				protected[worktreeKey(filepath.Join(root, "wt", id[:12]))] = true
+			}
+			continue
+		}
 		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
 			continue
 		}
@@ -401,8 +418,22 @@ func cleanupJobs(stateRoot, tempRoot string, now time.Time, checkCeiling bool) (
 		j := readCleanupJSON(p)
 		stem := strings.TrimSuffix(e.Name(), ".json")
 		if j == nil || j["jobId"] != stem {
-			// An unreadable owner may reference any worktree; retain it and do not
-			// infer complete ownership from the records that remain readable.
+			if _, statErr := os.Lstat(p); os.IsNotExist(statErr) {
+				continue
+			}
+			// Job records can reference shared or arbitrarily named worktrees;
+			// the filename alone cannot establish their ownership boundaries.
+			if info, statErr := e.Info(); statErr == nil && now.Sub(info.ModTime()) >= cleanupRetention && cleanupClock().Sub(info.ModTime()) >= cleanupRetention {
+				// Keep ownership evidence in the filename for subsequent sweeps.
+				quarantine := fmt.Sprintf("%s.corrupt-%d", p, now.Unix())
+				if fsretry.Replace(p, quarantine) == nil {
+					protected[worktreeKey(filepath.Join(root, "wt", stem))] = true
+					if len(stem) > 12 {
+						protected[worktreeKey(filepath.Join(root, "wt", stem[:12]))] = true
+					}
+					continue
+				}
+			}
 			incomplete = true
 			retention.Warning(root)
 			continue
@@ -415,6 +446,12 @@ func cleanupJobs(stateRoot, tempRoot string, now time.Time, checkCeiling bool) (
 			}
 		}
 		state, _ := j["state"].(string)
+		if state != "UNKNOWN_OR_IN_PROGRESS" && cleanupTerminal[state] {
+			cleanupTerminalJobLock(jobsDir, stem)
+			if info, statErr := e.Info(); statErr == nil && now.Sub(info.ModTime()) >= cleanupRetention && !partialPatchReferenced(root, stem) {
+				_ = fsretry.Retry(func() error { return os.Remove(filepath.Join(jobsDir, stem+".partial.patch")) }, time.Second)
+			}
+		}
 		if state == "UNKNOWN_OR_IN_PROGRESS" || !cleanupTerminal[state] || cleanupConflictProtected(root, j, state, current, p) {
 			if k := worktreeKey(j["worktreePath"]); k != "" {
 				protected[k] = true
@@ -432,6 +469,12 @@ func cleanupJobs(stateRoot, tempRoot string, now time.Time, checkCeiling bool) (
 		if k := worktreeKey(r.job["worktreePath"]); k != "" && owners[k] == nil {
 			owners[k] = r.job
 		}
+	}
+	// Quarantine and active-owner protection also applies to byte reclamation.
+	// Latest-thread retention below applies only to ordinary worktree cleanup.
+	artifactProtected := make(map[string]bool, len(protected))
+	for key, value := range protected {
+		artifactProtected[key] = value
 	}
 	for _, r := range latestThreadJobs(loaded) {
 		if k := worktreeKey(r.job["worktreePath"]); k != "" {
@@ -660,7 +703,7 @@ func cleanupJobs(stateRoot, tempRoot string, now time.Time, checkCeiling bool) (
 	}
 	if !incomplete {
 		retention.RetirePreparations(root, current, byteCheck)
-		enforceArtifactSizeLimit(root, current, loaded, protected, listings, prune, worktreeJobs)
+		enforceArtifactSizeLimit(root, current, loaded, artifactProtected, listings, prune, worktreeJobs)
 	}
 	for _, repo := range prune {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -671,6 +714,55 @@ func cleanupJobs(stateRoot, tempRoot string, now time.Time, checkCeiling bool) (
 	}
 	retention.PruneState(root, current, checkCeiling)
 	return nil
+}
+
+// cleanupTerminalJobLock removes a stale ownership marker only when the OS
+// lock can be acquired, which proves no job still holds it.
+func cleanupTerminalJobLock(dir, id string) {
+	// Windows cannot unlink the open locked file. Retain its marker rather
+	// than releasing the lock and racing a new owner before deletion.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	for _, suffix := range []string{".owner-lock", ".lock"} {
+		path := filepath.Join(dir, id+suffix)
+		f, err := os.OpenFile(path, os.O_RDWR, 0600)
+		if err != nil {
+			continue
+		}
+		if contextio.TryLock(f) != nil {
+			_ = f.Close()
+			continue
+		}
+		_ = fsretry.Retry(func() error { return os.Remove(path) }, time.Second)
+		_ = contextio.Unlock(f)
+		_ = f.Close()
+	}
+}
+
+func partialPatchReferenced(root, id string) bool {
+	for _, dir := range []string{filepath.Join(root, "task_retries"), filepath.Join(root, "codex_exec_mcp", "jobs")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return true
+			}
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+				continue
+			}
+			record := readCleanupJSON(filepath.Join(dir, entry.Name()))
+			if record == nil {
+				return true
+			}
+			if record["latest_job_id"] == id || record["predecessor_job_id"] == id || record["resumeJobId"] == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sweepTemporaryDirectories(root string, now time.Time) {
@@ -853,6 +945,9 @@ func recoverRetiringWorktrees(root string) error {
 		}
 		data, readErr := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
+			}
 			return readErr
 		}
 		var owned retention.WorktreeOwnership
@@ -1436,7 +1531,7 @@ func enforceArtifactSizeLimit(root string, now float64, records []cleanupRecord,
 		}
 		wt, _ := job["worktreePath"].(string)
 		key := worktreeKey(wt)
-		if inUseWT[key] {
+		if inUseWT[key] || protected[key] {
 			continue
 		}
 		worktreeSize, prepSize := int64(0), int64(0)

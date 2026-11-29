@@ -243,10 +243,14 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 		if json.Unmarshal(marker, maintenanceRun) != nil || maintenanceRun.JobID != jobID {
 			return finishHostError(path, jobID, generation, token, "MAINTENANCE_INVALID", "Invalid maintenance host reservation")
 		}
-		for key, value := range map[string]any{"maintenance_test_job": true, "maintenance_identity_source": "host", "maintenance_job_id": jobID} {
-			_ = job.Set(key, value)
-		}
-		if err = Write(path, job); err != nil {
+		if err = UpdateFenced(path, generation, token, []string{"QUEUED", "RUNNING"}, func(current *Record) error {
+			for key, value := range map[string]any{"maintenance_test_job": true, "maintenance_identity_source": "host", "maintenance_job_id": jobID} {
+				if err := current.Set(key, value); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			return nil, err
 		}
 	} else if !errors.Is(markerErr, os.ErrNotExist) {
@@ -282,12 +286,16 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 				if resumed {
 					return finishHostError(path, jobID, generation, token, "WORKTREE_SNAPSHOT_INTERRUPTED", "Worktree snapshot was interrupted")
 				}
-				var baseline any
-				if job.Get("baselineSnapshot", &baseline) {
-					_ = job.Set("snapshot", baseline)
-				}
-				job.Delete("replySnapshotPending")
-				if err = Write(path, job); err != nil {
+				if err = UpdateFenced(path, generation, token, []string{"QUEUED", "RUNNING"}, func(current *Record) error {
+					var baseline any
+					if current.Get("baselineSnapshot", &baseline) {
+						if err := current.Set("snapshot", baseline); err != nil {
+							return err
+						}
+					}
+					current.Delete("replySnapshotPending")
+					return nil
+				}); err != nil {
 					return nil, err
 				}
 			}
@@ -321,27 +329,44 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 				setupResult = ledger.RunWorktreeSetup(worktreePath, profile.LoadProfile(repoRoot).Worktree)
 			}
 			if setupResult.Failed() {
-				if err = job.Set("worktreePath", worktreePath); err != nil {
-					return nil, err
-				}
-				if err = job.Set("repoRoot", repoRoot); err != nil {
-					return nil, err
-				}
-				_ = job.Set("setupError", setupResult.Failure)
-				if err = Write(path, job); err != nil {
+				if err = UpdateFenced(path, generation, token, []string{"QUEUED", "RUNNING"}, func(current *Record) error {
+					for key, value := range map[string]any{"worktreePath": worktreePath, "repoRoot": repoRoot, "setupError": setupResult.Failure} {
+						if err := current.Set(key, value); err != nil {
+							return err
+						}
+					}
+					return nil
+				}); err != nil {
 					return nil, err
 				}
 				return finishHostError(path, jobID, generation, token, "WORKTREE_SETUP_FAILED", "Worktree setup failed")
 			}
-			for key, value := range map[string]any{"worktreePath": snapshot["path"], "snapshot": snapshot["snapshot"], "baselineSnapshot": snapshot["snapshot"], "head": snapshot["head"], "repoRoot": repoRoot} {
-				if err = job.Set(key, value); err != nil {
-					return nil, err
-				}
-			}
+			fields := map[string]any{"worktreePath": snapshot["path"], "snapshot": snapshot["snapshot"], "baselineSnapshot": snapshot["snapshot"], "head": snapshot["head"], "repoRoot": repoRoot}
+			deleteResumeJobID := false
 			if maintenanceRun == nil {
 				resumePartialAttempt(dir, job, worktreePath, &prompt)
+				var resumeStatus any
+				if job.Get("resumeStatus", &resumeStatus) {
+					fields["resumeStatus"] = resumeStatus
+				}
+				var resumeJobID string
+				if job.Get("resumeJobId", &resumeJobID) {
+					fields["resumeJobId"] = resumeJobID
+				} else {
+					deleteResumeJobID = true
+				}
 			}
-			if err = Write(path, job); err != nil {
+			if err = UpdateFenced(path, generation, token, []string{"QUEUED", "RUNNING"}, func(current *Record) error {
+				if deleteResumeJobID {
+					current.Delete("resumeJobId")
+				}
+				for key, value := range fields {
+					if err := current.Set(key, value); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
 				return nil, err
 			}
 		}
@@ -350,9 +375,10 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 			if agent == "opencode" {
 				return finishHostError(path, jobID, generation, token, "CODEX_FAILED", "OpenCode worktree directory is unavailable")
 			}
-			_ = job.Set("cwdFallback", relativeCWD)
 			mapped = worktreePath
-			if err = Write(path, job); err != nil {
+			if err = UpdateFenced(path, generation, token, []string{"QUEUED", "RUNNING"}, func(current *Record) error {
+				return current.Set("cwdFallback", relativeCWD)
+			}); err != nil {
 				return nil, err
 			}
 		}
@@ -514,7 +540,7 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 		return nil, err
 	}
 	if maintenanceRun != nil {
-		if err = prepareMaintenanceTests(ctx, path, worktreePath, maintenanceRun); err != nil {
+		if err = prepareMaintenanceTests(ctx, path, worktreePath, maintenanceRun, generation, token); err != nil {
 			return finishHostStartError(dir, jobID, generation, token, cancelled.Load(), ctx.Err(), err)
 		}
 	}
@@ -812,7 +838,7 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 		err = finishJob(dir, jobID, "FAILED", code, nil, message, finished, hostFinishOptions(generation, token))
 	default:
 		if maintenanceRun != nil {
-			if verifyErr := verifyMaintenanceTests(ctx, path, worktreePath, maintenanceRun); verifyErr != nil {
+			if verifyErr := verifyMaintenanceTests(ctx, path, worktreePath, maintenanceRun, generation, token); verifyErr != nil {
 				status, code := "FAILED", "MAINTENANCE_PATCH_REJECTED"
 				if cancelled.Load() {
 					status, code = "CANCELLED", "CANCELLED"
@@ -1006,7 +1032,7 @@ type MaintenanceTestRun struct {
 	NewTests                              int
 }
 
-func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *MaintenanceTestRun) error {
+func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *MaintenanceTestRun, generation int64, token string) error {
 	job, err := Read(path)
 	if err != nil {
 		return err
@@ -1019,10 +1045,9 @@ func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *Ma
 	}
 	deadline, _ := ctx.Deadline()
 	run.Before = testcoverage.MeasureProject(ctx, worktree, time.Until(deadline))
-	if err = job.Set("maintenanceTests", run); err != nil {
-		return err
-	}
-	if err = Write(path, job); err != nil {
+	if err = UpdateFenced(path, generation, token, []string{"RUNNING"}, func(current *Record) error {
+		return current.Set("maintenanceTests", run)
+	}); err != nil {
 		return err
 	}
 	if run.Before.Status != "measured" {
@@ -1057,7 +1082,7 @@ func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *Ma
 	return nil
 }
 
-func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *MaintenanceTestRun) error {
+func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *MaintenanceTestRun, generation int64, token string) error {
 	delta := ledger.ComputeJobDelta(worktree, run.BaselineSnapshot)
 	identity := MaintenanceTestIdentity{JobID: run.JobID, RecordedID: run.JobID, RecordedBy: "host"}
 	if err := ValidateMaintenanceTestDelta(worktree, delta, identity); err != nil {
@@ -1103,14 +1128,9 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 		return errors.New("maintenance patch changed or deadline expired during verification")
 	}
 	run.Revision = revision
-	job, err := Read(path)
-	if err != nil {
-		return err
-	}
-	if err = job.Set("maintenanceTests", run); err != nil {
-		return err
-	}
-	return Write(path, job)
+	return UpdateFenced(path, generation, token, []string{"RUNNING"}, func(current *Record) error {
+		return current.Set("maintenanceTests", run)
+	})
 }
 
 func maintenanceGoTests(ctx context.Context, worktree, scope, outputPath string, list bool) ([]string, error) {
@@ -1429,11 +1449,18 @@ func (w eventWriter) Write(value []byte) (int, error) {
 }
 
 type tailBuffer struct {
-	data  []byte
-	limit int
+	mu     sync.Mutex
+	data   []byte
+	limit  int
+	closed bool
 }
 
 func (b *tailBuffer) Write(value []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return len(value), nil
+	}
 	b.data = append(b.data, value...)
 	if len(b.data) > b.limit {
 		b.data = append(b.data[:0], b.data[len(b.data)-b.limit:]...)
@@ -1441,7 +1468,12 @@ func (b *tailBuffer) Write(value []byte) (int, error) {
 	return len(value), nil
 }
 
-func (b *tailBuffer) String() string { return string(b.data) }
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	return string(b.data)
+}
 
 func numericDeadline(job *Record) (float64, bool) {
 	var value float64

@@ -10,6 +10,37 @@ import (
 	"testing"
 )
 
+func TestLaunchArgsDecodesMCPLaunchHyphenatedOptions(t *testing.T) {
+	launchData := []byte(`{"name":"codex","agent":"codex","args":{"prompt":"do the work","approval-policy":"never","developer-instructions":"developer","base-instructions":"base","compact-prompt":"compact"}}`)
+	var launch struct {
+		Args json.RawMessage `json:"args"`
+	}
+	if err := json.Unmarshal(launchData, &launch); err != nil {
+		t.Fatal(err)
+	}
+	var args LaunchArgs
+	if err := json.Unmarshal(launch.Args, &args); err != nil {
+		t.Fatal(err)
+	}
+	if args.ApprovalPolicy == nil || *args.ApprovalPolicy != "never" ||
+		args.DeveloperInstructions == nil || *args.DeveloperInstructions != "developer" ||
+		args.BaseInstructions == nil || *args.BaseInstructions != "base" ||
+		args.CompactPrompt == nil || *args.CompactPrompt != "compact" {
+		t.Fatalf("decoded launch args = %#v, want all four MCP options", args)
+	}
+}
+
+func TestLaunchArgsHyphenatedOptionsTakePrecedence(t *testing.T) {
+	data := []byte(`{"approval_policy":"underscored","approval-policy":"hyphenated"}`)
+	var args LaunchArgs
+	if err := json.Unmarshal(data, &args); err != nil {
+		t.Fatal(err)
+	}
+	if args.ApprovalPolicy == nil || *args.ApprovalPolicy != "hyphenated" {
+		t.Fatalf("approval policy = %v, want hyphenated spelling to win", args.ApprovalPolicy)
+	}
+}
+
 func TestFlattenConfigPythonValues(t *testing.T) {
 	got, err := FlattenConfig(OrderedObject{
 		{Key: "nested", Value: OrderedObject{
@@ -182,7 +213,7 @@ func TestBuildCodexReadOnlyProjectMCPOverrides(t *testing.T) {
 		filepath.Join(codexHome, "config.toml"):            "[mcp_servers.home_base]\ncommand = 'unused'\n[profiles.research.mcp_servers.home_profile]\ncommand = 'unused'\n[profiles.other.mcp_servers.ignored_profile]\ncommand = 'unused'\n",
 		filepath.Join(outerRepo, ".codex", "config.toml"):  "[mcp_servers.outer_ignored]\ncommand = 'unused'\n",
 		filepath.Join(innerRepo, ".codex", "config.toml"):  "[mcp_servers.repo_root]\ncommand = 'unused'\n[profiles.research.mcp_servers.\"repo.profile\"]\ncommand = 'unused'\n",
-		filepath.Join(parentDir, ".codex", "config.toml"):  "[mcp_servers.parent_srv]\ncommand = 'unused'\n[mcp_servers.\"parent space\"]\ncommand = 'unused'\n",
+		filepath.Join(parentDir, ".codex", "config.toml"): "[mcp_servers.parent_srv]\ncommand = 'unused'\n[mcp_servers.\"parent space\"]\ncommand = 'unused'\n",
 		filepath.Join(midDir, ".codex", "config.toml"):     "=unparsable",
 		filepath.Join(cwd, ".codex", "config.toml"):        "[mcp_servers.cwd_srv]\ncommand = 'unused'\n[mcp_servers.\"cwd.dotted\"]\ncommand = 'unused'\n[profiles.other.mcp_servers.cwd_ignored]\ncommand = 'unused'\n",
 	} {

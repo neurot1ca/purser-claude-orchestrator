@@ -332,44 +332,50 @@ func newerPluginVersion(a, b string) bool {
 
 // retireArtifacts applies raw/bundle age limits only after proving ownership and disposition.
 var registry = map[string]policy{
-	"preparations":                   bounded("preparations"),
-	"wt":                             bounded("worktrees"),
-	"marketplace":                    bounded("release"),
-	"telemetry":                      bounded("telemetry-distill"),
-	"projects":                       byteLimit(128 * mib),
-	"apply_validation":               bounded("validation-retention"),
-	"task_retries":                   bounded("task-retry-evidence"),
-	"codex_exec_mcp":                 bounded("jobs-cleanup"),
-	"raw_tool_outputs":               byteLimit(64 * mib),
-	"bundle_artifacts":               byteLimit(32 * mib),
-	"async_jobs":                     bounded("jobs-cleanup"),
-	"worktree_ownership":             {owner: "worktree-retirement", maxAgeDays: 3, maxFiles: -1, maxBytes: -1},
-	"pending":                        bounded("jobs-cleanup"),
-	"mcp-handoffs":                   bounded("mcp-handoff-sweep"),
-	"cache":                          bounded("jobs-cache-cleanup"),
-	"cleanup":                        bounded("jobs-cleanup"),
-	"gear-advice":                    limits(1024, 8*mib),
-	"receipt_deliveries":             limits(4096, 16*mib),
-	"diagnostics":                    limits(20, 4*mib),
-	"review_diffs":                   limits(1024, 64*mib),
-	"remote-token":                   bounded("remote-bridge"),
-	"remote.env":                     bounded("remote-bridge"),
-	"remote-dev":                     bounded("remote-bridge"),
-	"remote-pids":                    bounded("remote-bridge"),
-	"sessions":                       limits(1024, 16*mib),
-	"threads":                        {maxAgeDays: 90, maxFiles: 8192, maxBytes: 8 * mib, deleteGlobs: []string{"*.json"}},
-	"context_io":                     limits(256, 16*mib),
-	"active_tasks":                   limits(256, 8*mib),
-	"maintenance":                    byteLimit(4 * mib),
-	"plans":                          {maxAgeDays: 90, maxFiles: 512, maxBytes: 16 * mib, deleteGlobs: []string{"*.md"}},
-	"opencode":                       limits(128, 16*mib),
-	"model-catalog":                  {maxAgeDays: 30, maxFiles: 1, maxBytes: 32 * mib, deleteGlobs: []string{"catalog.json"}},
-	"diagnostics.jsonl":              byteLimit(4 * mib),
-	"codex-cli-version.json":         byteLimit(mib),
-	"model-version-notice.json":      byteLimit(mib),
-	"plugin-version.json":            byteLimit(mib),
-	"auto-compact.json":              byteLimit(mib),
-	"auto-compact.log":               byteLimit(mib),
+	"preparations":       bounded("preparations"),
+	"wt":                 bounded("worktrees"),
+	"marketplace":        bounded("release"),
+	"telemetry":          bounded("telemetry-distill"),
+	"projects":           byteLimit(128 * mib),
+	"apply_validation":   bounded("validation-retention"),
+	"task_retries":       bounded("task-retry-evidence"),
+	"codex_exec_mcp":     bounded("jobs-cleanup"),
+	"raw_tool_outputs":   byteLimit(64 * mib),
+	"bundle_artifacts":   byteLimit(32 * mib),
+	"async_jobs":         bounded("jobs-cleanup"),
+	"worktree_ownership": {owner: "worktree-retirement", maxAgeDays: 3, maxFiles: -1, maxBytes: -1},
+	"pending":            bounded("jobs-cleanup"),
+	"mcp-handoffs":       bounded("mcp-handoff-sweep"),
+	"cache":              bounded("jobs-cache-cleanup"),
+	// Runtime copies are retired by pluginroot.PruneRuntime, which knows which
+	// executable is still needed by long-lived child processes.
+	"runtime":            bounded("plugin-runtime-copy"),
+	"cleanup":            bounded("jobs-cleanup"),
+	"gear-advice":        limits(1024, 8*mib),
+	"receipt_deliveries": limits(4096, 16*mib),
+	"diagnostics":        limits(20, 4*mib),
+	"review_diffs":       limits(1024, 64*mib),
+	"remote-token":       bounded("remote-bridge"),
+	"remote.env":         bounded("remote-bridge"),
+	"remote-dev":         bounded("remote-bridge"),
+	"remote-pids":        bounded("remote-bridge"),
+	"sessions":           limits(1024, 16*mib),
+	"threads":            {maxAgeDays: 90, maxFiles: 8192, maxBytes: 8 * mib, deleteGlobs: []string{"*.json"}},
+	"context_io":         limits(256, 16*mib),
+	"active_tasks":       limits(256, 8*mib),
+	"maintenance":        byteLimit(4 * mib),
+	"plans":              {maxAgeDays: 90, maxFiles: 512, maxBytes: 16 * mib, deleteGlobs: []string{"*.md"}},
+	// Owner-managed roots retain their observation bounds without generic deletion authority.
+	"opencode":      limits(128, 16*mib),
+	"model-catalog": {maxAgeDays: 30, maxFiles: 1, maxBytes: 32 * mib, deleteGlobs: []string{"catalog.json"}},
+	// Enforcement appends this stream; generic pruning must not unlink its active file.
+	"diagnostics.jsonl":         byteLimit(4 * mib),
+	"codex-cli-version.json":    byteLimit(mib),
+	"model-version-notice.json": byteLimit(mib),
+	"plugin-version.json":       byteLimit(mib),
+	"auto-compact.json":         byteLimit(mib),
+	// Claude owns this append log; truncating it while the host may hold it is unsafe.
+	"auto-compact.log":               bounded("claude-auto-compact-log"),
 	"hook-activity.json":             byteLimit(mib),
 	"model-resolution.json":          byteLimit(mib),
 	"model-resolution.json.lock":     byteLimit(mib),
@@ -446,7 +452,7 @@ func PruneState(root string, now float64, checkCeiling bool) {
 		if p.owner != "" {
 			continue
 		}
-		if result := pruneResult(path, p, now); result.overLimit && ok {
+		if result := pruneResult(path, p, now, refs); result.overLimit && ok {
 			entryPathClass := "state-root-entry-" + strings.ReplaceAll(entry.Name(), ".", "-")
 			if result.deletionFailed {
 				warnings.record("RETENTION_DELETION_FAILED", entryPathClass)
@@ -763,14 +769,26 @@ func prune(base string, p policy, now float64) bool { return pruneResult(base, p
 
 type pruneOutcome struct{ overLimit, deletionFailed bool }
 
-func pruneResult(base string, p policy, now float64) pruneOutcome {
+func pruneResult(base string, p policy, now float64, protected ...artifactReferences) pruneOutcome {
+	filter := func(paths []string) []string {
+		if len(protected) == 0 {
+			return paths
+		}
+		kept := paths[:0]
+		for _, path := range paths {
+			if !artifactReferenced(protected[0], []string{path, filepath.Base(path)}) {
+				kept = append(kept, path)
+			}
+		}
+		return kept
+	}
 	files := filesUnder(base)
 	deletionFailed := false
 	cutoff := float64(0)
 	if p.maxAgeDays >= 0 {
 		cutoff = now - float64(p.maxAgeDays)*86400
 	}
-	candidates := eligibleFiles(files, base, p, now)
+	candidates := filter(eligibleFiles(files, base, p, now))
 	if p.maxAgeDays >= 0 {
 		for _, path := range candidates {
 			if stamp, err := fileMtime(path); err == nil && stamp < cutoff {
@@ -782,7 +800,7 @@ func pruneResult(base string, p policy, now float64) pruneOutcome {
 			}
 		}
 	}
-	candidates = eligibleFiles(files, base, p, now)
+	candidates = filter(eligibleFiles(files, base, p, now))
 	var total int64
 	for _, path := range files {
 		total += fileSize(path)
@@ -836,7 +854,11 @@ func eligibleFiles(files []string, base string, p policy, now float64) []string 
 			relative = filepath.ToSlash(relative)
 		}
 		for _, pattern := range p.deleteGlobs {
-			if matched, _ := filepath.Match(pattern, relative); matched {
+			matched, _ := filepath.Match(pattern, relative)
+			if !matched {
+				matched, _ = filepath.Match(pattern, filepath.Base(relative))
+			}
+			if matched {
 				result = append(result, path)
 				break
 			}
@@ -1056,9 +1078,9 @@ func RetirePreparations(root string, now float64, checkBytes bool) {
 		if removed {
 			count--
 			total -= item.size
-			if samePath(item.path, item.owner) {
-				_ = os.Remove(item.owner)
-			}
+			// A revision can be the last child of its job directory. Remove that
+			// now-empty owner directory too; Remove is deliberately non-recursive.
+			_ = os.Remove(item.owner)
 		} else {
 			removalFailed = true
 		}
@@ -1116,6 +1138,12 @@ func preparationRetirementDecisions(root string, now float64, checkBytes bool) (
 	protectedGeneration := make(map[string]bool)
 	for jobID, paths := range byJob {
 		jobPath := filepath.Join(root, "codex_exec_mcp", "jobs", jobID+".json")
+		quarantined, err := filepath.Glob(jobPath + ".corrupt-*")
+		if err != nil || len(quarantined) > 0 {
+			// Quarantine filenames retain ownership after the corrupt JSON is moved.
+			protected[jobID] = true
+			continue
+		}
 		job := readObject(jobPath)
 		for _, path := range paths {
 			state, ok := preparationState(path)
@@ -1134,7 +1162,7 @@ func preparationRetirementDecisions(root string, now float64, checkBytes bool) (
 			continue
 		}
 		if pathExists(jobPath) {
-			if job == nil || !cleanupTerminalState(stringValue(job["state"])) || !preparationJobEligible(job, jobPath, now) || protected[jobID] {
+			if job == nil || job["jobId"] != jobID || !cleanupTerminalState(stringValue(job["state"])) || !preparationJobEligible(job, jobPath, now) || protected[jobID] {
 				protected[jobID] = true
 				continue
 			}
@@ -1322,8 +1350,10 @@ func removeNode(path string) bool {
 		return false
 	}
 	if isReparseInfo(info) || !info.IsDir() {
-		_ = os.Chmod(path, info.Mode().Perm()|0200)
-		return os.Remove(path) == nil
+		if !isReparseInfo(info) {
+			_ = os.Chmod(path, info.Mode().Perm()|0200)
+		}
+		return fsretry.Retry(func() error { return removeRetainedFile(path) }, time.Second) == nil
 	}
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -1335,7 +1365,7 @@ func removeNode(path string) bool {
 		}
 	}
 	_ = os.Chmod(path, info.Mode().Perm()|0700)
-	return os.Remove(path) == nil
+	return fsretry.Retry(func() error { return removeRetainedFile(path) }, time.Second) == nil
 }
 
 func isReparseInfo(info fs.FileInfo) bool {

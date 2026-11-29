@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -598,14 +599,21 @@ func isTransientGitLockFailure(stderr string) bool {
 }
 
 func replaceValidationEnv(env []string, key, value string) []string {
-	prefix := strings.ToUpper(key) + "="
 	out := make([]string, 0, len(env)+1)
 	for _, entry := range env {
-		if !strings.HasPrefix(strings.ToUpper(entry), prefix) {
+		i := strings.IndexByte(entry, '=')
+		if i <= 0 || validationEnvKey(entry[:i], runtime.GOOS) != validationEnvKey(key, runtime.GOOS) {
 			out = append(out, entry)
 		}
 	}
 	return append(out, key+"="+value)
+}
+
+func validationEnvKey(key, goos string) string {
+	if goos == "windows" {
+		return strings.ToUpper(key)
+	}
+	return key
 }
 
 func validationPackageSnapshot(repo string, packages []string) (string, error) {
@@ -1121,15 +1129,22 @@ func mapValidationState(status, reason string) string {
 func summarizeApplyValidationFailure(_ *applyValidation, _ string) {}
 
 type limitedCapture struct {
+	mu       sync.Mutex
 	file     io.Writer
 	limit    int64
 	kept     int64
 	head     int64
 	tail     []byte
 	overflow bool
+	closed   bool
 }
 
 func (w *limitedCapture) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return len(p), nil
+	}
 	n := len(p)
 	if w.kept < w.head {
 		take := int64(n)
@@ -1161,6 +1176,12 @@ func (w *limitedCapture) Write(p []byte) (int, error) {
 }
 
 func (w *limitedCapture) Finish() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return nil
+	}
+	w.closed = true
 	if w.overflow {
 		marker := []byte("\n...[validation output truncated; tail follows]...\n")
 		if _, err := w.file.Write(marker); err != nil {
@@ -1497,7 +1518,13 @@ func validationEnvironment(root string) []string {
 	values := map[string]string{}
 	for _, entry := range os.Environ() {
 		if i := strings.IndexByte(entry, '='); i > 0 {
-			values[strings.ToUpper(entry[:i])] = entry[i+1:]
+			values[entry[:i]] = entry[i+1:]
+		}
+	}
+	for key := range values {
+		if validationEnvKey(key, runtime.GOOS) == validationEnvKey("GOTELEMETRY", runtime.GOOS) ||
+			validationEnvKey(key, runtime.GOOS) == validationEnvKey("GOCACHE", runtime.GOOS) {
+			delete(values, key)
 		}
 	}
 	values["GOTELEMETRY"] = "off"
@@ -1523,7 +1550,8 @@ func moduleValidationEnvironment(root, module string, maintenance ...bool) []str
 	}
 	if _, err := os.Stat(filepath.Join(module, "go.mod")); errors.Is(err, os.ErrNotExist) {
 		for i, entry := range env {
-			if strings.HasPrefix(strings.ToUpper(entry), "GO111MODULE=") {
+			keyEnd := strings.IndexByte(entry, '=')
+			if keyEnd > 0 && validationEnvKey(entry[:keyEnd], runtime.GOOS) == validationEnvKey("GO111MODULE", runtime.GOOS) {
 				env[i] = "GO111MODULE=off"
 				return env
 			}

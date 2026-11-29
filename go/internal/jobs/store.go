@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"purser-hook/internal/fsretry"
@@ -198,6 +199,7 @@ func atomicWrite(path string, data []byte) (err error) {
 }
 
 var ErrClaimConflict = errors.New("job generation claim conflict")
+var ErrJobStateConflict = errors.New("job state conflict")
 
 type ClaimConflictError struct {
 	Expected int64
@@ -208,6 +210,16 @@ func (e *ClaimConflictError) Error() string {
 	return fmt.Sprintf("%v: expected generation %d, found %d", ErrClaimConflict, e.Expected, e.Actual)
 }
 func (e *ClaimConflictError) Unwrap() error { return ErrClaimConflict }
+
+type StateConflictError struct {
+	Expected []string
+	Actual   string
+}
+
+func (e *StateConflictError) Error() string {
+	return fmt.Sprintf("%v: expected one of %v, found %s", ErrJobStateConflict, e.Expected, e.Actual)
+}
+func (e *StateConflictError) Unwrap() error { return ErrJobStateConflict }
 
 // ClaimGeneration reserves a queued generation by atomically moving it to RUNNING.
 // The ownership token and generation are checked under the interoperable owner lock.
@@ -259,4 +271,34 @@ func WriteFenced(path string, r *Record, generation int64, token string) (err er
 		return &ClaimConflictError{Expected: generation, Actual: actual}
 	}
 	return Write(path, r)
+}
+
+// UpdateFenced applies a mutation to the current record only while the expected
+// generation, owner, and state still hold.
+func UpdateFenced(path string, generation int64, token string, expectedStates []string, mutate func(*Record) error) (err error) {
+	jobID := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	lock, err := AcquireOwnership(filepath.Dir(path), jobID)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Release()) }()
+	current, err := Read(path)
+	if err != nil {
+		return err
+	}
+	var actual int64
+	var owner, state string
+	current.Get("generation", &actual)
+	current.Get("ownershipToken", &owner)
+	current.Get("state", &state)
+	if actual != generation || owner != token {
+		return &ClaimConflictError{Expected: generation, Actual: actual}
+	}
+	if terminalJobState(state) || !slices.Contains(expectedStates, state) {
+		return &StateConflictError{Expected: append([]string(nil), expectedStates...), Actual: state}
+	}
+	if err = mutate(current); err != nil {
+		return err
+	}
+	return Write(path, current)
 }

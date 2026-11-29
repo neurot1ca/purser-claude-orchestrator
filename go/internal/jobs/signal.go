@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"crypto/subtle"
 	"errors"
 	"io"
 	"net"
@@ -64,12 +65,12 @@ func (h *SignalHost) serve() {
 
 func (h *SignalHost) handle(connection net.Conn) {
 	defer connection.Close()
-	_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
+	readDeadline := time.Now().Add(5 * time.Second)
+	_ = connection.SetReadDeadline(readDeadline)
 	message := make([]byte, 0, signalMessageLimit+1)
-	var parts []string
 	bounded := false
 	for {
-		if len(message) > signalMessageLimit+1 {
+		if len(message) == signalMessageLimit+1 {
 			return
 		}
 		chunk := make([]byte, signalMessageLimit+1-len(message))
@@ -77,39 +78,46 @@ func (h *SignalHost) handle(connection net.Conn) {
 		if n > 0 {
 			message = append(message, chunk[:n]...)
 		}
-		if len(message) > signalMessageLimit+1 || (len(message) > signalMessageLimit && message[len(message)-1] != '\n') {
+		if len(message) > signalMessageLimit+1 {
 			return
 		}
-		parts = nil
-		candidate := message
-		newline := len(candidate) > 0 && candidate[len(candidate)-1] == '\n'
-		if newline {
-			candidate = candidate[:len(candidate)-1]
-		}
-		parsed, valid := signalMessageParts(candidate)
-		matches := valid && len(parsed) >= 2 && parsed[0] == h.jobID && parsed[1] == h.token
-		if matches {
-			parts = parsed
-			if newline || err == io.EOF {
-				break
-			}
-			if !bounded {
-				_ = connection.SetReadDeadline(time.Now().Add(signalCompleteReadBound))
-				bounded = true
-			}
-		} else if valid {
-			if !signalMessageHostPrefix(candidate, h.jobID, h.token) {
+		if newline := strings.IndexByte(string(message), '\n'); newline >= 0 {
+			if newline != len(message)-1 {
 				return
 			}
-		} else if newline || err == io.EOF {
-			return
+			break
+		}
+		if n > 0 {
+			parts, valid := signalMessageParts(message)
+			complete := valid && signalCredentialsMatch(parts[0], parts[1], h.jobID, h.token)
+			if complete && !bounded {
+				deadline := time.Now().Add(signalCompleteReadBound)
+				if deadline.After(readDeadline) {
+					deadline = readDeadline
+				}
+				_ = connection.SetReadDeadline(deadline)
+			} else if !complete && bounded {
+				_ = connection.SetReadDeadline(readDeadline)
+			}
+			bounded = complete
 		}
 		if err != nil {
-			if parts != nil && bounded {
+			var networkError net.Error
+			if errors.Is(err, io.EOF) || (errors.As(err, &networkError) && networkError.Timeout()) {
 				break
 			}
 			return
 		}
+	}
+	if len(message) > signalMessageLimit && message[len(message)-1] != '\n' {
+		return
+	}
+	if len(message) > 0 && message[len(message)-1] == '\n' {
+		message = message[:len(message)-1]
+	}
+	parts, valid := signalMessageParts(message)
+	if !valid || len(parts) < 2 || !signalCredentialsMatch(parts[0], parts[1], h.jobID, h.token) {
+		return
 	}
 	_ = connection.SetReadDeadline(time.Time{})
 	switch {
@@ -134,6 +142,12 @@ func (h *SignalHost) handle(connection net.Conn) {
 	}
 }
 
+func signalCredentialsMatch(jobID, token, expectedJobID, expectedToken string) bool {
+	jobIDMatch := subtle.ConstantTimeCompare([]byte(jobID), []byte(expectedJobID))
+	tokenMatch := subtle.ConstantTimeCompare([]byte(token), []byte(expectedToken))
+	return jobIDMatch&tokenMatch == 1
+}
+
 func signalMessageParts(message []byte) ([]string, bool) {
 	if len(message) == 0 || len(message) > signalMessageLimit {
 		return nil, false
@@ -148,16 +162,6 @@ func signalMessageParts(message []byte) ([]string, bool) {
 		return nil, false
 	}
 	return parts, true
-}
-
-func signalMessageHostPrefix(message []byte, jobID, token string) bool {
-	prefix := string(message)
-	for _, suffix := range []string{"", ":PING", ":CANCEL"} {
-		if strings.HasPrefix(jobID+":"+token+suffix, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 func SignalPing(address, jobID, token string, timeout time.Duration) (bool, error) {

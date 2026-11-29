@@ -37,7 +37,7 @@ func handleOwner(handle syscall.Handle, pid int) (Owner, error) {
 		return Owner{}, err
 	}
 	if result != 258 {
-		return Owner{}, fmt.Errorf("session owner %d exited", pid)
+		return Owner{}, fmt.Errorf("session owner %d exited: %w", pid, os.ErrNotExist)
 	}
 	return Owner{pid, uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime)}, nil
 }

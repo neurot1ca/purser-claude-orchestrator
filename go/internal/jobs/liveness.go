@@ -129,35 +129,13 @@ func CheckpointLiveness(path string, generation int64, token string, activity Li
 		return false, nil
 	}
 
-	job, err := Read(path)
-	if err != nil {
-		return false, err
-	}
-	var state string
-	job.Get("state", &state)
-	if state != "RUNNING" {
-		return false, nil
-	}
 	activity["processAlive"] = processAlive
 	activity["processAliveAt"] = now
 	activity["checkpointAt"] = now
 	if shouldStall && !wasStalled {
 		activity["stallDetectedAt"] = now
-		if err = job.Set("stallDetectedAt", now); err != nil {
-			return false, err
-		}
-		if err = job.Set("errorCode", "STALLED"); err != nil {
-			return false, err
-		}
 	} else if !shouldStall && wasStalled {
 		delete(activity, "stallDetectedAt")
-		deleteRecordField(job, "stallDetectedAt")
-		if code := rawString(job.values["errorCode"]); code == "STALLED" {
-			deleteRecordField(job, "errorCode")
-		}
-	}
-	if err = job.Set("activeAgent", activity["agent"]); err != nil {
-		return false, err
 	}
 	persisted := make(map[string]any, len(activity)-1)
 	for key, value := range activity {
@@ -165,11 +143,27 @@ func CheckpointLiveness(path string, generation int64, token string, activity Li
 			persisted[key] = value
 		}
 	}
-	if err = job.Set("liveness", persisted); err != nil {
-		return false, err
-	}
-	if err = WriteFenced(path, job, generation, token); err != nil {
-		if errors.Is(err, ErrClaimConflict) {
+	err := UpdateFenced(path, generation, token, []string{"RUNNING"}, func(job *Record) error {
+		if shouldStall && !wasStalled {
+			if err := job.Set("stallDetectedAt", now); err != nil {
+				return err
+			}
+			if err := job.Set("errorCode", "STALLED"); err != nil {
+				return err
+			}
+		} else if !shouldStall && wasStalled {
+			deleteRecordField(job, "stallDetectedAt")
+			if code := rawString(job.values["errorCode"]); code == "STALLED" {
+				deleteRecordField(job, "errorCode")
+			}
+		}
+		if err := job.Set("activeAgent", activity["agent"]); err != nil {
+			return err
+		}
+		return job.Set("liveness", persisted)
+	})
+	if err != nil {
+		if errors.Is(err, ErrClaimConflict) || errors.Is(err, ErrJobStateConflict) {
 			return false, nil
 		}
 		return false, err

@@ -649,7 +649,7 @@ func TestRunHostGenerationRewritesLaunchedWorktreePrompt(t *testing.T) {
 	prompt := "Edit " + filepath.Join(repo, "src", "main.go")
 	writeHostTestJSON(t, filepath.Join(dir, hostTestID+".launch"), map[string]any{
 		"name": "codex", "agent": "codex", "args": map[string]any{
-			"cwd": repo, "prompt": prompt, "developer_instructions": "Work in " + repo,
+			"cwd": repo, "prompt": prompt, "developer-instructions": "Work in " + repo,
 		},
 	})
 	t.Setenv("PURSER_HOST_FAKE_WORKER", "1")
