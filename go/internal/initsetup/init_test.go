@@ -699,8 +699,12 @@ func TestApplyPreservesExistingConfigBytesAndBacksUp(t *testing.T) {
 	}
 	trust, _ := global["trust"].(map[string]any)
 	paths, _ := trust["paths"].([]any)
-	if !containsStringValue(paths, mustCwd()) {
-		t.Errorf("project path %q missing from trust paths: %#v", mustCwd(), paths)
+	resolvedRoot, err := resolveProjectRoot(mustCwd())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsStringValue(paths, resolvedRoot) {
+		t.Errorf("project path %q missing from trust paths: %#v", resolvedRoot, paths)
 	}
 	backups, err := filepath.Glob(config + ".bak-*")
 	if err != nil || len(backups) != 1 {
@@ -1092,7 +1096,11 @@ func TestScaffoldProfileGitignoreWriteFailureIsReported(t *testing.T) {
 	_, root, restore := initTestEnvironment(t)
 	defer restore()
 	initProfileIgnoreRepo(t, root)
-	ignorePath := filepath.Join(root, ".gitignore")
+	resolvedRoot, err := resolveProjectRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ignorePath := filepath.Join(resolvedRoot, ".gitignore")
 	if err := os.WriteFile(ignorePath, []byte("# preserve\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

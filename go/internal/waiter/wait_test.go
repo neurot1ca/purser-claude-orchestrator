@@ -163,7 +163,7 @@ func TestCommandKeepsUnixInvocationUnchanged(t *testing.T) {
 		t.Skip("Unix shell command")
 	}
 	command := waitercommand.Command("job-id")
-	if !strings.HasPrefix(command, `"`) || !strings.Contains(command, `" wait job-id --session-owner `) || strings.HasPrefix(command, "& ") {
+	if !strings.HasPrefix(command, "'") || !strings.Contains(command, "' wait job-id --session-owner ") || strings.HasPrefix(command, "& ") {
 		t.Fatalf("Command changed from the Unix shell form: %q", command)
 	}
 }

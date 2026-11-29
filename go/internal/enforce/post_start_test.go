@@ -185,7 +185,7 @@ func TestPostStartWaiterUsesExecutablePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := stringValue(payload["next"])
-	command := `"` + executable + `" wait ` + jobID + ` --session-owner `
+	command := `'` + executable + `' wait ` + jobID + ` --session-owner `
 	if runtime.GOOS == "windows" {
 		command = "& '" + executable + "' wait " + jobID + " --session-owner "
 	}
