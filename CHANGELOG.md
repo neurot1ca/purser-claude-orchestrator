@@ -3,6 +3,28 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.254 — 2026-11-29
+- **Fixed:** async `codex_start` keeps hyphenated launch options such as `approval-policy` and `developer-instructions`.
+- **Fixed:** the small-delta reviewer gate reads its thresholds, and async jobs use the project's checks and budgets.
+- **Fixed:** Codex re-review after repair uses the plugin root, and a tree-sitter panic or a missing root no longer rejects every start.
+- **Fixed:** `/purser:init` no longer overwrites `settings.json` after a read error, and a bare `~` marketplace path no longer panics.
+- **Fixed:** the host signal no longer leaks the token through partial-prefix timing.
+- **Fixed:** cancelled jobs can no longer come back as running through unfenced or stale record writes.
+- **Fixed:** remote `host_diff` and `codex_apply` check the job's repository and leave the index untouched.
+- **Fixed:** auto-compact detects the prompt cache TTL correctly on 5-minute cache plans.
+- **Fixed:** the reviewer family check resolves gateway and Cursor model names, and review packets redact whole PEM blocks and refuse injected narrative.
+- **Fixed:** apply and learning validate job and task ids, `resolved:true` applies only to a real conflict, and learning keeps real reviewer verdicts.
+- **Fixed:** MCP frames with duplicate keys are rejected before decoding.
+- **Fixed:** retention no longer follows symlinks when changing permissions, and cleanup no longer freezes or leaks directories.
+- **Fixed:** validation output capture is race-free and keeps environment variable case on Linux and macOS.
+- **Fixed:** async recovery no longer leaks leases, and an MCP server no longer outlives a Claude that exits before owner pinning.
+- **Fixed:** plan milestones and Stop no longer deadlock, and the compaction advisor file is written safely.
+- **Fixed:** state files are locked before they are seeded, so Windows mandatory locks no longer fail concurrent hooks.
+- **Fixed:** out-of-scope detection sees edits to files that were already dirty and renamed files.
+- **Fixed:** the mod computes the same project key as the engine, quota wake works on macOS and Linux ARM64, and subagent events survive slow Windows starts.
+- **Fixed:** the bar reads the project's `roles.toml`.
+- **Fixed:** releases keep executable bits, reject symlinks and oversized archive members, and check that the plugin update installed the new version.
+
 ## 0.1.253 — 2026-11-16
 - **Fixed:** Claude subagents stopped by a user interrupt, or left behind by a closed session, no longer stay "running"; Details shows each subagent's real model and drops the transcript path column.
 - **Fixed:** worker prompts keep paths to files that exist only in the main checkout instead of pointing them into the job worktree.
