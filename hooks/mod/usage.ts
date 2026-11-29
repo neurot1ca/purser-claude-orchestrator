@@ -1,6 +1,6 @@
 import type { EngineInterface, On } from 'claude-code'
 import { stateRoot } from './state-root.js'
-import { projectKeyForCwd } from './project-key.js'
+import { projectKeyForCwd, type ProjectKeyHost } from './project-key.js'
 import { cachedProjectJobs } from './board.js'
 import type { BoardFiles } from './board.js'
 
@@ -208,7 +208,8 @@ async function readCodexQuota($: EngineInterface, root: string, now: number): Pr
       .sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 20)
     const records = []
     for (const file of files) {
-      const content = await $.fs.read(`${dir}/${file.name}`)
+      let content: string
+      try { content = await $.fs.read(`${dir}/${file.name}`) } catch { continue }
       records.push(content)
       try { if (JSON.parse(content)?.codex_quota) break } catch { /* Try the next artifact. */ }
     }
@@ -284,31 +285,39 @@ export function parseSelectedAgents(raw: string): SelectedAgents {
 }
 
 let selectedCache: { path: string; mtime: number; size: number; selected: SelectedAgents } | undefined
+let selectionVersion = 0
 
-export async function readSelectedAgents($: EngineInterface): Promise<SelectedAgents> {
+// Render contexts may omit host capabilities; the existing catch paths handle that.
+type SelectionHost = Partial<ProjectKeyHost> & {
+  env?: Pick<EngineInterface['env'], 'get'>
+  fs?: { read(path: string): Promise<string>; list(path: string): Promise<readonly { name: string; kind: string; size: number; mtimeMs: number }[]> }
+  session?: unknown
+}
+
+export async function readSelectedAgents($: SelectionHost): Promise<SelectedAgents> {
+  const version = ++selectionVersion
   try {
-    const os = await $.env.get('OS')
-    const home = os === 'Windows_NT' ? await $.env.get('USERPROFILE') : await $.env.get('HOME')
-    if (!home) return {}
-    const [purserState, claudeConfig] = await Promise.all([$.env.get('PURSER_STATE_DIR'), $.env.get('CLAUDE_CONFIG_DIR')])
-    const base = home.replace(/[\\/]+$/, '')
+    const os = await $.env!.get('OS')
+    const home = os === 'Windows_NT' ? await $.env!.get('USERPROFILE') : await $.env!.get('HOME')
+    const [purserState, claudeConfig] = await Promise.all([$.env!.get('PURSER_STATE_DIR'), $.env!.get('CLAUDE_CONFIG_DIR')])
+    const base = home?.replace(/[\\/]+$/, '')
     const runtime = stateRoot({ purserState, claudeConfig, home })
     let cwd: string | undefined
-    try { cwd = await $.session.cwd() } catch { /* Some render contexts do not expose a cwd. */ }
-    const key = cwd ? await projectKeyForCwd($, cwd).catch(() => undefined) : undefined
+    try { cwd = await ($.session as Pick<EngineInterface['session'], 'cwd'>).cwd() } catch { /* Some render contexts do not expose a cwd. */ }
+    const key = cwd ? await projectKeyForCwd($ as ProjectKeyHost, cwd).catch(() => undefined) : undefined
     const projectDir = key && runtime ? `${runtime}/projects/${key}` : undefined
     const projectEntry = projectDir
-      ? (await $.fs.list(projectDir).catch(() => [])).find(entry => entry.name === 'roles.toml' && entry.kind === 'file')
+      ? (await $.fs!.list(projectDir).catch(() => [])).find(entry => entry.name === 'roles.toml' && entry.kind === 'file')
       : undefined
-    const globalDir = `${base}/.orchestrator`
-    const entry = projectEntry ?? (await $.fs.list(globalDir)).find(entry => entry.name === 'config.toml' && entry.kind === 'file')
+    const globalDir = base ? `${base}/.orchestrator` : undefined
+    const entry = projectEntry ?? (globalDir ? await $.fs!.list(globalDir) : []).find(entry => entry.name === 'config.toml' && entry.kind === 'file')
     if (!entry || !finite(entry.size) || entry.size < 0 || entry.size > 65536) return {}
     const path = projectEntry ? `${projectDir}/roles.toml` : `${globalDir}/config.toml`
     if (finite(entry.mtimeMs) && selectedCache?.path === path && selectedCache.mtime === entry.mtimeMs && selectedCache.size === entry.size) return selectedCache.selected
-    const selected = parseSelectedAgents(await $.fs.read(path))
-    selectedCache = finite(entry.mtimeMs) ? { path, mtime: entry.mtimeMs, size: entry.size, selected } : undefined
+    const selected = parseSelectedAgents(await $.fs!.read(path))
+    if (version === selectionVersion) selectedCache = finite(entry.mtimeMs) && (selected.coder || selected.reviewer) ? { path, mtime: entry.mtimeMs, size: entry.size, selected } : undefined
     return selected
-  } catch { selectedCache = undefined; return {} }
+  } catch { if (version === selectionVersion) selectedCache = undefined; return {} }
 }
 
 async function runtimeStateRoot($: EngineInterface): Promise<string | undefined> {
@@ -335,11 +344,10 @@ function terminalPill(Text: ReturnType<EngineInterface['ui']['resolve']>['Text']
   return Text({ color: pill.color, children: [...(mark ? [mark, ' '] : []), pill.label, ' ', ...(bar ? [bar, ' '] : []), pill.value, ...(pill.countdown ? [' │ ◷ ', pill.countdown] : [])] })
 }
 
-let timerStarted = false
-let selectedForBar: SelectedAgents = {}
-let selectionPending = false
-
 export function registerUsage(on: On) {
+  let selectedForBar: SelectedAgents = {}
+  let selectionCwd: string | undefined
+  let selectionPending: { until: number } | undefined
   on('session.measure', async ($, e, next) => {
     const result = await next(e)
     $.ui.invalidate('ui.render')
@@ -349,32 +357,45 @@ export function registerUsage(on: On) {
     if (e.props.hasSurvey) return next(e)
     const prior = await next(e)
     try {
-      if (!timerStarted) {
-        timerStarted = true
-        $.clock.every(5000, () => $.ui.invalidate('ui.render'))
+      // The board's 5s invalidation refreshes both AbovePrompt components.
+      const now = await (async () => $.clock.now())().catch(() => Date.now())
+      const cwd = await (async () => $.session.cwd())().catch(() => undefined)
+      if (cwd !== selectionCwd) {
+        selectionCwd = cwd
+        selectedForBar = {}
+        selectionPending = undefined
       }
       // Optional user-file reads must not hold the quota band behind a locked file.
-      if (!selectionPending) {
-        selectionPending = true
+      if (!selectionPending || selectionPending.until <= now) {
+        const pending = { until: now + 5000 }
+        selectionPending = pending
         void readSelectedAgents($).then(selected => {
+          if (selectionPending !== pending) return
           const changed = selected.coder !== selectedForBar.coder || selected.reviewer !== selectedForBar.reviewer || selected.model !== selectedForBar.model
           selectedForBar = selected
-          selectionPending = false
+          selectionPending = undefined
           if (changed) $.ui.invalidate('ui.render')
-        }).catch(() => { selectionPending = false })
+        }).catch(() => { if (selectionPending === pending) selectionPending = undefined })
       }
-      const [usage, root] = await Promise.all([$.session.usage().catch(() => ({})), runtimeStateRoot($).catch(() => undefined)])
-      const session = mapSessionUsage(usage)
+      const [session, root] = await Promise.all([
+        (async () => mapSessionUsage(await $.session.usage()))().catch(() => ({ quota: {} })),
+        runtimeStateRoot($).catch(() => undefined),
+      ])
       const codex = root ? await readCodexQuota($, root, Date.now()) : {}
-      const cwd = await $.session.cwd().catch(() => undefined)
       const groups = usageGroups(codex, session, Date.now(), cwd === undefined ? undefined : cachedProjectJobs(cwd), selectedForBar)
       if (!groups.length) return prior
-      const { Box, Text, Svg } = $.ui.resolve(e)
+      const elements = $.ui.resolve(e)
+      const { Box, Text } = elements
+      const Svg = 'Svg' in elements ? elements.Svg : undefined
       const terminal = e.surface === 'terminal' || !Svg
-      const rendered = groups.flat().map(pill => Box({
-        key: pill.id, flexShrink: 0,
-        children: terminal ? terminalPill(Text, pill) : Svg({ key: pill.id, source: pillSvg(pill, e.props.bodyColumns * 12 * 0.62), alt: pill.detail }),
-      }))
+      const rendered = groups.flat().flatMap(pill => {
+        try {
+          return [Box({
+            key: pill.id, flexShrink: 0,
+            children: terminal ? terminalPill(Text, pill) : Svg({ ...{ key: pill.id }, source: pillSvg(pill, e.props.bodyColumns * 12 * 0.62), alt: pill.detail }),
+          })]
+        } catch { return [] } // A failed tile is retried on the next render.
+      })
       const band = Box({ key: 'purser-usage-band', width: e.props.bodyColumns, flexDirection: 'row', flexWrap: 'wrap', gap: terminal ? 3 : 1, children: rendered })
       return Box({ key: 'purser-usage', flexDirection: 'column', children: prior ? [prior, band] : [band] })
     } catch { return prior }

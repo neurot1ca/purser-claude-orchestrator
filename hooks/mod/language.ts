@@ -1,4 +1,4 @@
-import type { EngineInterface, On } from 'claude-code'
+import type { On } from 'claude-code'
 import { projectKeyForCwd } from './project-key.js'
 import { stateRoot } from './state-root.js'
 
@@ -22,9 +22,9 @@ export function registerLanguage(on: On) {
       if (!match) return prior
       const language = match[1]!.trim()
       if (language.toLowerCase() === 'english') return prior
-      const text = !language || language.startsWith('<')
-        ? 'Reply in the language the user writes in.'
-        : `Reply to the user in ${language}.`
+      const text = /^[\p{L} -]{1,32}$/u.test(language)
+        ? `Reply to the user in ${language}.`
+        : 'Reply in the language the user writes in.'
       return { ...prior, sections: [...prior.sections, { id: 'purser:language', text, scope: 'session' }] }
     } catch {
       return prior

@@ -32,19 +32,6 @@ const duration = (seconds: number) => {
 }
 
 export function renderJobBoard(files: BoardFiles, now = Date.now() / 1000, windows = false): JobBoard | undefined {
-  const allClaude = (files.claude ?? []).filter(record => record.kind === 'subagent' &&
-    (typeof record.agent_type === 'string' && record.agent_type.length > 0 ||
-      typeof record.model === 'string' && record.model.length > 0 ||
-      ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].some(name =>
-        Number.isSafeInteger(record.usage?.[name]) && record.usage[name] >= 0)) &&
-    (record.state === 'running' || (() => {
-      const finished = [record.finished_at, record.ended_at, record.finishedAt, record.endedAt, record.observed_at]
-        .find(value => typeof value === 'string' && Number.isFinite(Date.parse(value)))
-      return finished !== undefined && now - Date.parse(finished) / 1000 <= 3600
-    })()))
-    .sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running') || Date.parse(b.observed_at) - Date.parse(a.observed_at))
-  const runningClaude = allClaude.filter(record => record.state === 'running').length
-  const claude = allClaude.slice(0, 100)
   const jobsById = new Map(files.jobs.filter(job => typeof job.jobId === 'string').map(job => [job.jobId, job]))
   const indexed = files.indexes.flatMap(index => {
     const jobId = index.jobId
@@ -85,11 +72,29 @@ export function renderJobBoard(files: BoardFiles, now = Date.now() / 1000, windo
     if (typeof job.label !== 'string' || !job.label.trim()) return false
     if (job.state === 'QUEUED' || job.state === 'RUNNING') return true
     if (!Number.isInteger(job.boardDisplayCount) || job.boardDisplayCount >= 2) return false
-    const finished = job.applyState === 'applied' && finiteTime(job.appliedAt) ? job.appliedAt : job.finishedAt
-    return !finiteTime(finished) || now - finished <= 3600
+    const finished = finiteTime(job.finishedAt) ? job.finishedAt : job.applyState === 'applied' ? job.appliedAt : undefined
+    return !finiteTime(finished) || now - finished < 3600
   })
   const active = visible.filter(({ job }) => job.state === 'QUEUED' || job.state === 'RUNNING')
   const finished = visible.filter(({ job }) => job.state !== 'QUEUED' && job.state !== 'RUNNING')
+  const allClaude = (files.claude ?? []).filter(record => record.kind === 'subagent' &&
+    (typeof record.agent_type === 'string' && record.agent_type.length > 0 ||
+      typeof record.model === 'string' && record.model.length > 0 ||
+      ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].some(name =>
+        Number.isSafeInteger(record.usage?.[name]) && record.usage[name] >= 0)) &&
+    (record.state === 'running' || (() => {
+      // Dispatchers follow their task's existing display-count, age and retry rules.
+      if (record.agent_type === 'purser:dispatcher') {
+        return typeof record.task_label === 'string' && visible.some(({ job }) =>
+          job.label === record.task_label || job.taskId === record.task_label)
+      }
+      const finished = [record.finished_at, record.ended_at, record.finishedAt, record.endedAt, record.observed_at]
+        .find(value => typeof value === 'string' && Number.isFinite(Date.parse(value)))
+      return finished !== undefined && now - Date.parse(finished) / 1000 <= 3600
+    })()))
+    .sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running') || Date.parse(b.observed_at) - Date.parse(a.observed_at))
+  const runningClaude = allClaude.filter(record => record.state === 'running').length
+  const claude = allClaude.slice(0, 100)
   if (!active.length && !finished.some(({ job }) => job.boardDisplayCount === 0) && !runningClaude) return undefined
 
   const applyOf = (job: Job, bundle: Job) => {
@@ -288,8 +293,8 @@ async function readClaudeWork($: EngineInterface, runtime: string, key: string, 
       entry.name.startsWith(`${key}-`) && /^[0-9a-f]{16}-[0-9a-f]{64}\.json$/.test(entry.name)).slice(0, 2048)
     // Session rows wait for verified parent linkage; M4 did not establish this capability.
     const found = await Promise.all(candidates.map(async entry => {
-      const raw = await $.fs.read(`${runtime}/claude_work/${entry.name}`)
       try {
+        const raw = await $.fs.read(`${runtime}/claude_work/${entry.name}`)
         if (new TextEncoder().encode(raw).length > 8192) return undefined
         const record = JSON.parse(raw)
         if (record.schema_version !== 1 || record.provider !== 'claude' || record.project_key !== key || record.kind !== 'subagent' ||
@@ -330,11 +335,11 @@ async function readClaudeWork($: EngineInterface, runtime: string, key: string, 
         const separator = windows ? /[\\/]/ : /\//
         const agentParts = transcriptPath.split(separator)
         const agentFile = agentParts.pop()!
-        // The mod API reads whole files; use the same size preflight as usage config reads.
+        // Read a bounded prefix even after a running dispatcher's transcript grows large.
         const entry = (await $.fs.list(agentParts.join(windows ? '\\' : '/'))).find(entry => compare(entry.name) === compare(agentFile))
-        if (!entry || entry.kind !== 'file' || entry.isLink || !Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > 65536) return
-        const raw = await $.fs.read(transcriptPath)
-        if (new TextEncoder().encode(raw).length > 65536) return
+        if (!entry || entry.kind !== 'file' || entry.isLink || !Number.isSafeInteger(entry.size) || entry.size < 0) return
+        const raw = await $.fs.read(transcriptPath, { length: 1 << 20 })
+        if (new TextEncoder().encode(raw).length > (1 << 20)) return
         let model = ''
         for (const line of raw.split(/\r?\n/)) {
           if (!line) continue
@@ -410,11 +415,15 @@ export function registerBoard(on: On) {
       }
       failureStep = 'render'
       const { Box, Text, Button } = $.ui.resolve(e)
-      const content = board.summary.map((part, index) => Text({
+      const content = board.summary.map((part, index) => {
+        const props: Parameters<typeof Text>[0] & { key: string } = {
         key: `purser-summary-${index}`, children: part.text, color: part.color,
         dimColor: part.dimColor, wrap: 'truncate-end',
-      }))
-      content.push(Text({ key: 'purser-summary-details-sep', children: ' · ', dimColor: true }))
+        }
+        return Text(props)
+      })
+      const separator = { key: 'purser-summary-details-sep', children: ' · ', dimColor: true }
+      content.push(Text(separator))
       content.push(Button({
         key: 'purser-board-details', label: 'details', plain: true, dimColor: true,
         onPress: async () => { await $.ui.open({ id: detailsPaneId, title: 'Jobs' }) },
@@ -445,22 +454,20 @@ export function registerBoard(on: On) {
     try {
       if (e.requestId !== detailsPaneId) return await next(e)
       prior = await next(e)
-      let cwd: string | undefined
-      try { cwd = await $.session.cwd() } catch { /* Use the last available board when pane context has no cwd. */ }
-      let board = cwd === undefined ? latestBoard?.board : latestBoard?.cwd === cwd ? latestBoard.board : undefined
-      if (cwd !== undefined) {
-        try {
-          const refreshed = await readBoard($, cwd)
-          if (refreshed) {
-            latestBoard = { cwd, board: refreshed }
-            board = refreshed
-          }
-        } catch { /* A failed refresh keeps this project's cached board visible. */ }
+      // AbovePrompt owns refreshes. A pane may have no cwd or a host cwd unrelated
+      // to the bar; rereading here also races the summary with newer disk state.
+      let board = latestBoard?.board
+      if (!latestBoard) {
+        try { board = await readBoard($, await $.session.cwd()) }
+        catch { /* A restored pane can wait for the bar's first successful refresh. */ }
       }
       if (!board) return prior
       const { Box, Markdown } = $.ui.resolve(e)
       const detail = Markdown({ text: board.detail })
       return Box({ flexDirection: 'column', children: prior ? [prior, detail] : [detail] })
-    } catch { return prior }
+    } catch (error) {
+      if (prior === undefined) throw error
+      return prior
+    }
   })
 }

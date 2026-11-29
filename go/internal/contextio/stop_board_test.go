@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -28,7 +29,11 @@ func TestBoardDisplaySkipsHeldApplyLock(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	digest := sha256.Sum256([]byte(root))
+	lockRoot := root
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		lockRoot = strings.ToLower(root)
+	}
+	digest := sha256.Sum256([]byte(lockRoot))
 	release, err := LockFile(filepath.Join(root, "codex_exec_mcp", "apply", hex.EncodeToString(digest[:])+".lock"))
 	if err != nil {
 		t.Fatal(err)

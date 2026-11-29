@@ -135,6 +135,9 @@ func projectJobBoard(root, projectKey string, now time.Time) (string, []string, 
 			continue
 		}
 		stamp, hasStamp := boardFinishedStamp(j)
+		if hasBoardNumber(j["finishedAt"]) {
+			stamp, hasStamp = boardNumber(j["finishedAt"]), true
+		}
 		state := j["state"]
 		if state != "QUEUED" && state != "RUNNING" {
 			count, exists := j["boardDisplayCount"]
@@ -147,7 +150,7 @@ func projectJobBoard(root, projectKey string, now time.Time) (string, []string, 
 			if !exists || hiddenInt {
 				continue
 			}
-			if hasStamp && float64(now.UnixNano())/1e9-stamp > 3600 {
+			if hasStamp && float64(now.UnixNano())/1e9-stamp >= 3600 {
 				continue
 			}
 		}

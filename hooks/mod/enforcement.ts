@@ -63,7 +63,19 @@ function mapPostToolUse(event: PostEvent, stdout: string): {
   }
 }
 
+const binaryPaths = new Map<string, Promise<string>>()
+
 async function goBinary($: EngineInterface): Promise<string> {
+  const root = $.plugin.root
+  let binary = binaryPaths.get(root)
+  if (!binary) {
+    binary = detectBinary($).catch(error => { binaryPaths.delete(root); throw error })
+    binaryPaths.set(root, binary)
+  }
+  return binary
+}
+
+async function detectBinary($: EngineInterface): Promise<string> {
   const os = await $.env.get('OS')
   const ostype = await $.env.get('OSTYPE')
   const architecture = await $.env.get('PROCESSOR_ARCHITECTURE')
@@ -135,8 +147,8 @@ async function handlePostToolUse<E extends { tool_name: string; cwd: string; hoo
 }
 
 export function register(on: On) {
-  on("classic.PostToolUse", ($, e, next) => handlePostToolUse('PostToolUse', $, e, next))
-  on("classic.PostToolUseFailure", ($, e, next) => handlePostToolUse('PostToolUseFailure', $, e, next))
+  on("classic.PostToolUse", ($, e, next) => handlePostToolUse('PostToolUse', $, e, next)).catch(($, e, next) => next(e))
+  on("classic.PostToolUseFailure", ($, e, next) => handlePostToolUse('PostToolUseFailure', $, e, next)).catch(($, e, next) => next(e))
 
   on('classic.PreToolUse', async ($, e, next) => {
     const guardedEdit = editTools.has(e.tool) || shellEditTools.has(e.tool) && shellWriteShape((e as Record<string, unknown>).command)
@@ -183,5 +195,10 @@ export function register(on: On) {
     } catch (error) {
       return { deny: `MCP handoff publication failed: ${error instanceof Error ? error.message : String(error)}` }
     }
+  }).catch(($, e, next) => {
+    if (postToolUseTools.has(e.tool) || postToolUseFailureTools.has(e.tool)) {
+      return { deny: 'MCP handoff publication failed; Purser hook rejected.' }
+    }
+    return next(e)
   })
 }

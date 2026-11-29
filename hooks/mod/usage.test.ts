@@ -1,3 +1,4 @@
+import type { EngineInterface, On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import { barColor, formatUsageNumber, mapSessionUsage, parseSelectedAgents, pillSvg, readCodexModel, readQuotaSnapshot, readSelectedAgents, registerUsage, terminalBar, timeElapsedTick, usageGroups } from './usage.js'
 import { registerBoard } from './board.js'
@@ -27,17 +28,41 @@ const agentFiles = {
 }
 const selectedConfig = '[roles]\r\ncoder = "codex"\r\nreviewer = "claude"\r\n[coding]\r\ncoder_agent = "codex" # selected coder\r\n[reviewer]\r\nselected = { agent = "agy", model = "gemini-3.8-flash-high" } # selected reviewer\r\n'
 
+test('a throwing tile leaves readable tiles visible and recovers on the next render', async () => {
+  const handlers: Function[] = []
+  registerUsage(((_event: string, ...args: unknown[]) => { handlers.push(args.at(-1) as Function) }) as unknown as On)
+  let fail = true
+  const host = {
+    clock: { now: async () => now }, env: { get: async () => undefined },
+    session: { cwd: async () => '/tile-error', usage: async () => usage },
+    ui: { resolve: () => ({
+      Box: (props: unknown) => ({ type: 'Box', props }),
+      Text: (props: unknown) => ({ type: 'Text', props }),
+      Svg: (props: { alt: string }) => {
+        if (fail && props.alt.startsWith('$')) throw new Error('temporary tile failure')
+        return { type: 'Svg', props }
+      },
+    }) },
+  }
+  const event = { surface: 'desktop', props: { hasSurvey: false, bodyColumns: 100 } }
+  const first = JSON.stringify(await handlers[1]!(host, event, async () => null))
+  expect(first).toContain('claude 5h')
+  expect(first).not.toContain('$4.32 session cost')
+  fail = false
+  expect(JSON.stringify(await handlers[1]!(host, event, async () => null))).toContain('$4.32 session cost')
+})
+
 test('shows selected agents after Codex and keeps free sourced from board reads', async ($, on) => {
   const groups = usageGroups(readQuotaSnapshot([quotaRecord()], now), mapSessionUsage(usage, now), now, agentFiles, parseSelectedAgents(selectedConfig))
   expect(groups.map(group => group.map(pill => pill.id))).toEqual([
     ['claude-5h', 'claude-7d', 'claude-context'], ['codex-5h', 'codex-7d'], ['coder', 'reviewer', 'free'], ['cost'],
   ])
-  expect(groups[2].map(pill => [pill.label, pill.value])).toEqual([
+  expect(groups[2]!.map(pill => [pill.label, pill.value])).toEqual([
     ['coder', 'codex'], ['reviewer', 'agy · gemini-3.8-flash-high'], ['free', 'opencode · beam-free'],
   ])
-  expect(groups[2].slice(0, 2).map(pill => pill.detail)).toEqual(['Coder selected for Purser', 'Reviewer selected for Purser'])
-  expect(usageGroups({}, { quota: {} }, now, { ...agentFiles, jobs: [{ ...agentFiles.jobs[0], model: 'opencode/beam-free' }] })[0][0].value).toBe('opencode · beam-free')
-  for (const pill of groups[2]) {
+  expect(groups[2]!.slice(0, 2).map(pill => pill.detail)).toEqual(['Coder selected for Purser', 'Reviewer selected for Purser'])
+  expect(usageGroups({}, { quota: {} }, now, { ...agentFiles, jobs: [{ ...agentFiles.jobs[0]!, model: 'opencode/beam-free' }] })[0]![0]!.value).toBe('opencode · beam-free')
+  for (const pill of groups[2]!) {
     expect(terminalBar(pill)).toBeUndefined()
     expect(pillSvg(pill)).not.toContain('height="4"')
     expect(pillSvg(pill)).toContain(`<title>${pill.detail}</title>`)
@@ -45,10 +70,10 @@ test('shows selected agents after Codex and keeps free sourced from board reads'
   mock.clock(on)
   mock.env(on, { OS: 'Linux', OSTYPE: 'linux-gnu', HOSTTYPE: 'x86_64', HOME: '/home/test' })
   on('session.cwd', () => ({ value: '/agent-project' }))
-  on('session.usage', () => ({ value: {} }))
+  on('session.usage', () => ({ value: {} as unknown as Awaited<ReturnType<EngineInterface['session']['usage']>> }))
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('/agent-project'))
   const key = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 16)
-  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'git' ? '/agent-project\n' : `${key}\n`, stderr: '' } }))
+  on('process.run', (_$, e) => ({ value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: e.argv[0] === 'git' ? '/agent-project\n' : `${key}\n`, stderr: '' } }))
   const records = Object.fromEntries([
     ...agentFiles.indexes.map(index => [`async_jobs/${index.jobId}.json`, { ...index, project_key: key }]),
     ...agentFiles.jobs.map(job => [`codex_exec_mcp/jobs/${job.jobId}.json`, { ...job, startedAt: Date.now() / 1000 - 60 }]),
@@ -66,6 +91,7 @@ test('shows selected agents after Codex and keeps free sourced from board reads'
       return { value: selectedConfig }
     }
     const path = e.path.replace(/\\/g, '/').split('/purser/')[1]
+    if (path === undefined) throw new Error('expected Purser state path')
     reads.push(path)
     return records[path] ? { value: JSON.stringify(records[path]) } : { deny: 'ENOENT' }
   })
@@ -77,7 +103,7 @@ test('shows selected agents after Codex and keeps free sourced from board reads'
   registerBoard(on)
   const ui = await $.ui.mount({
     plugin: 'usage-agents-test', surface: 'terminal', component: 'AbovePrompt',
-    props: { hasSurvey: false, isWorking: false, maxRows: 8, bodyColumns: 100, scroll: { offset: 0, bodyRows: 8 }, view: {} },
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 100, scroll: { offset: 0, bodyRows: 8 }, view: {} },
   })
   expect((await ui.find({ type: 'Text', text: /^coder codex$/ }))?.props.color).toBe('#10A37F')
   expect(await ui.find({ type: 'Text', text: /reviewer agy · gemini-3.8-flash-high/ })).toBeDefined()
@@ -89,12 +115,12 @@ test('shows selected agents after Codex and keeps free sourced from board reads'
 
 test('shows the selected reviewer agent alone when no model is selected', () => {
   const selected = parseSelectedAgents('[roles]\nreviewer = "agy"\n[reviewer]\nselected = { agent = "codex" }')
-  expect(usageGroups({}, { quota: {} }, now, undefined, selected)[0][0]).toMatchObject({ id: 'reviewer', value: 'codex' })
+  expect(usageGroups({}, { quota: {} }, now, undefined, selected)[0]![0]!).toMatchObject({ id: 'reviewer', value: 'codex' })
 })
 
 test('omits a reviewer turned off by roles even with a selected reviewer', () => {
   const selected = parseSelectedAgents(selectedConfig.replace('reviewer = "claude"', 'reviewer = "none"'))
-  expect(usageGroups({}, { quota: {} }, now, undefined, selected)[0].map(pill => pill.id)).toEqual(['coder'])
+  expect(usageGroups({}, { quota: {} }, now, undefined, selected)[0]!.map(pill => pill.id)).toEqual(['coder'])
 })
 
 test('takes the coder from coding config and omits conflicting roles', () => {
@@ -107,29 +133,51 @@ test('takes the coder from coding config and omits conflicting roles', () => {
   expect(parseSelectedAgents('[roles]\ncoder = "codex"\n[coding]\ncoder_agent = "claude"').coder).toBeUndefined()
 })
 
-test('prefers project roles over the global coder configuration', async () => {
-  const key = 'a'.repeat(16)
-  const paths: string[] = []
-  const api = {
-    plugin: { root: '/plugin' },
-    env: { get: async (name: string) => ({ OS: 'Linux', OSTYPE: 'linux-gnu', HOSTTYPE: 'x86_64', HOME: '/home/project-roles' }[name]) },
-    session: { cwd: async () => '/project-roles' },
-    process: { run: async (argv: string[]) => argv[0] === 'git'
-      ? { exitCode: 0, stdout: '/project-roles\n', stderr: '' }
-      : { exitCode: 0, stdout: `${key}\n`, stderr: '' } },
-    fs: {
-      list: async (path: string) => {
-        if (path.endsWith('/projects/' + key)) return [{ name: 'roles.toml', kind: 'file', size: 35, mtimeMs: 1 }]
-        throw new Error('global config directory unavailable')
+test('prefers project reviewer roles, refreshes mtime, and retries locked reads on each OS', async () => {
+  for (const [os, home, cwd] of [['Windows_NT', 'C:/Users/roles', 'C:/roles'], ['Darwin', '/Users/roles', '/mac-roles'], ['Linux', '/home/roles', '/linux-roles']]) {
+    const key = 'a'.repeat(16)
+    let mtime = 1
+    let locked = false
+    let reads = 0
+    let model = 'gemini-4-hydrogen'
+    let raw: string | undefined
+    const projectDir = `${home}/.claude/purser/projects/${key}`
+    const paths: string[] = []
+    const api = {
+      plugin: { root: '/plugin' },
+      env: { get: async (name: string) => ({ OS: os, OSTYPE: os === 'Darwin' ? 'darwin' : 'linux', HOSTTYPE: 'x86_64', HOME: os === 'Windows_NT' ? '/wrong-home' : home, USERPROFILE: home }[name]) },
+      session: { cwd: async () => cwd! },
+      process: { run: async (argv: readonly string[]) => ({ isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: argv[0] === 'git' ? `${cwd}\n` : `${key}\n`, stderr: '' }) },
+      fs: {
+        list: async (path: string) => {
+          paths.push(path)
+          return [{ name: path === projectDir ? 'roles.toml' : 'config.toml', kind: 'file', size: 100, mtimeMs: mtime }]
+        },
+        read: async (path: string) => {
+          reads++
+          expect(path).toBe(`${projectDir}/roles.toml`)
+          if (locked) throw new Error('ERROR_SHARING_VIOLATION')
+          return raw ?? `[roles]\ncoder = "codex"\n[reviewer]\nselected = { agent = "agy", model = "${model}" }`
+        },
       },
-      read: async (path: string) => {
-        paths.push(path)
-        return path.endsWith('/roles.toml') ? '[roles]\ncoder = "cursor"\n' : selectedConfig
-      },
-    },
+    }
+    expect(await readSelectedAgents(api)).toEqual({ coder: 'codex', reviewer: 'agy', model })
+    await readSelectedAgents(api)
+    expect(reads).toBe(1)
+    model = 'gemini-4-updated'
+    mtime++
+    locked = true
+    expect(await readSelectedAgents(api)).toEqual({})
+    locked = false
+    expect((await readSelectedAgents(api)).model).toBe(model)
+    expect(reads).toBe(3)
+    mtime++
+    raw = ''
+    expect(await readSelectedAgents(api)).toEqual({})
+    raw = undefined
+    expect((await readSelectedAgents(api)).model).toBe(model)
+    expect(paths.every(path => path === projectDir)).toBe(true)
   }
-  expect(await readSelectedAgents(api)).toEqual({ coder: 'cursor' })
-  expect(paths).toEqual([`/home/project-roles/.claude/purser/projects/${key}/roles.toml`])
 })
 
 test('falls back to global config when the project key lookup fails', async () => {
@@ -177,11 +225,11 @@ test('skips unrelated multiline basic string contents including apparent role ke
 
 test('omits only the reviewer pill when its selected table is malformed', () => {
   const selected = parseSelectedAgents(selectedConfig.replace('model = "gemini-3.8-flash-high"', 'model = invalid'))
-  expect(usageGroups({}, { quota: {} }, now, undefined, selected)[0].map(pill => [pill.id, pill.value])).toEqual([['coder', 'codex']])
+  expect(usageGroups({}, { quota: {} }, now, undefined, selected)[0]!.map(pill => [pill.id, pill.value])).toEqual([['coder', 'codex']])
 })
 
 test('uses platform home paths, caches unchanged config, and omits locked or oversized reads', async () => {
-  for (const [os, home] of [['Windows_NT', 'C:\\Users\\pill-test\\'], ['Darwin', '/Users/pill-test/'], ['Linux', '/home/pill-test/']]) {
+  for (const [os, home] of [['Windows_NT', 'C:\\Users\\pill-test\\'], ['Darwin', '/Users/pill-test/'], ['Linux', '/home/pill-test/']] satisfies [string, string][]) {
     let reads = 0
     let mtime = 1
     let size = selectedConfig.length
@@ -210,6 +258,10 @@ test('uses platform home paths, caches unchanged config, and omits locked or ove
     size = 65537
     expect(await readSelectedAgents(api)).toEqual({})
     expect(reads).toBe(2)
+    size = selectedConfig.length
+    locked = false
+    expect((await readSelectedAgents(api)).reviewer).toBe('agy')
+    expect(reads).toBe(3)
   }
 })
 
@@ -239,27 +291,27 @@ test('maps session usage fields and keeps Claude, Codex, then cost groups', () =
   expect(groups.map(group => group.map(pill => pill.id))).toEqual([
     ['claude-5h', 'claude-7d', 'claude-context'], ['codex-5h', 'codex-7d'], ['cost'],
   ])
-  expect(groups[0][0].detail).toContain('context 42.5%')
-  expect(groups[0][2]).toMatchObject({ value: '43%', percent: 42.5 })
-  expect(terminalBar(groups[0][2])).toBe('████░░░░░░')
-  expect(groups[2][0].detail).toContain('summed over priced API responses')
+  expect(groups[0]![0]!.detail).toContain('context 42.5%')
+  expect(groups[0]![2]!).toMatchObject({ value: '43%', percent: 42.5 })
+  expect(terminalBar(groups[0]![2]!)).toBe('████░░░░░░')
+  expect(groups[2]![0]!.detail).toContain('summed over priced API responses')
   expect(groups.flat().some(pill => ['input', 'output', 'cache'].includes(pill.id))).toBe(false)
 })
 
 test('uses brand colors and marks the first Claude and Codex pill in SVG', () => {
   const session = mapSessionUsage(usage, now)
   const groups = usageGroups(readQuotaSnapshot([quotaRecord()], now), session, now)
-  expect(groups[0].map(pill => pill.color)).toEqual(['#d97757', '#d97757', '#d97757'])
-  expect(groups[1].map(pill => pill.color)).toEqual(['#6b7cff', '#6b7cff'])
-  expect(groups[2][0].color).toBe('#bd922e')
-  expect(pillSvg(groups[0][0])).toContain('data-brand-mark="claude"')
-  expect(pillSvg(groups[1][0])).toContain('data-brand-mark="codex"')
-  expect(pillSvg(groups[0][1])).not.toContain('data-brand-mark=')
-  expect(pillSvg(groups[1][1])).not.toContain('data-brand-mark=')
+  expect(groups[0]!.map(pill => pill.color)).toEqual(['#d97757', '#d97757', '#d97757'])
+  expect(groups[1]!.map(pill => pill.color)).toEqual(['#6b7cff', '#6b7cff'])
+  expect(groups[2]![0]!.color).toBe('#bd922e')
+  expect(pillSvg(groups[0]![0]!)).toContain('data-brand-mark="claude"')
+  expect(pillSvg(groups[1]![0]!)).toContain('data-brand-mark="codex"')
+  expect(pillSvg(groups[0]![1]!)).not.toContain('data-brand-mark=')
+  expect(pillSvg(groups[1]![1]!)).not.toContain('data-brand-mark=')
 })
 
 test('hides cost and Claude quota pills when session usage omits their sources', () => {
-  const session = mapSessionUsage({ context: { window: 200_000 }, rateLimits: [] }, now)
+  const session = mapSessionUsage({ context: { window: 200_000 }, rateLimits: [] } as unknown as Awaited<ReturnType<EngineInterface['session']['usage']>>, now)
   expect(session.cost).toBeUndefined()
   expect(session.contextFill).toBeUndefined()
   expect(session.quota).toEqual({ fiveHour: undefined, sevenDay: undefined })
@@ -281,8 +333,11 @@ test('shows reset windows as renewed and keeps invalid windows hidden', () => {
     { kind: 'seven_day', percentUsed: 30, resetsAt: '2026-10-04T14:00:00Z' },
   ] }, now)
   const codexPills = usageGroups(codex, { quota: { fiveHour: undefined, sevenDay: undefined } }, now)[0]
+  if (!codexPills) throw new Error('expected Codex pills')
   const codexPill = codexPills[0]
-  const claudePill = usageGroups({}, claude, now)[0][0]
+  if (!codexPill) throw new Error('expected Codex pill')
+  const claudePill = usageGroups({}, claude, now)[0]![0]
+  if (!claudePill) throw new Error('expected claudePill')
   expect(codexPill).toMatchObject({
     id: 'codex-5h', value: '0%', percent: 0,
     detail: 'codex 5h quota renewed; no usage recorded since the reset',
@@ -304,13 +359,15 @@ test('shows reset windows as renewed and keeps invalid windows hidden', () => {
   const invalidPills = usageGroups(readQuotaSnapshot([invalid], now), { quota: { fiveHour: undefined, sevenDay: undefined } }, now)
   expect(invalidPills).toEqual([])
 
-  const futurePill = usageGroups(readQuotaSnapshot([quotaRecord()], now), { quota: { fiveHour: undefined, sevenDay: undefined } }, now)[0][0]
+  const futurePill = usageGroups(readQuotaSnapshot([quotaRecord()], now), { quota: { fiveHour: undefined, sevenDay: undefined } }, now)[0]![0]
+  if (!futurePill) throw new Error('expected futurePill')
   expect(futurePill).toMatchObject({ id: 'codex-5h', value: '69%', percent: 69, countdown: '2h 30m', tick: 0.5 })
   expect(futurePill.detail).toBe('codex 5h quota 69.0% used; resets in 2h 30m')
 })
 
 test('uses a dark theme media query and an interactive title in each SVG', () => {
-  const pill = usageGroups({}, mapSessionUsage(usage, now), now)[0][0]
+  const pill = usageGroups({}, mapSessionUsage(usage, now), now)[0]![0]
+  if (!pill) throw new Error('expected pill')
   const svg = pillSvg(pill)
   expect(svg).toContain('@media(prefers-color-scheme:dark)')
   expect(svg).toContain('<title>')
@@ -330,7 +387,7 @@ test('steps aside for surveys before reading usage or artifacts', async ($, on) 
   registerUsage(on)
   const ui = await $.ui.mount({
     plugin: 'usage-survey-test', surface: 'terminal', component: 'AbovePrompt',
-    props: { hasSurvey: true, isWorking: false, maxRows: 8, bodyColumns: 80, scroll: { offset: 0, bodyRows: 8 }, view: {} },
+    props: { hasSurvey: true, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 80, scroll: { offset: 0, bodyRows: 8 }, view: {} },
   })
   expect(read).toBe(false)
   await ui.unmount()
@@ -348,12 +405,12 @@ test('draws valid Svg pills on desktop and keeps another mod drawing', async ($,
   registerUsage(on)
   const ui = await $.ui.mount({
     plugin: 'usage-desktop-test', surface: 'desktop', component: 'AbovePrompt',
-    props: { hasSurvey: false, isWorking: false, maxRows: 8, bodyColumns: 100, scroll: { offset: 0, bodyRows: 8 }, view: {} },
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 100, scroll: { offset: 0, bodyRows: 8 }, view: {} },
   })
   expect((await ui.find({ type: 'Text', text: 'Other mod status' }))?.text).toBe('Other mod status')
   const svg = await ui.find({ type: 'Svg' })
-  expect(svg?.props.source.startsWith('<svg')).toBe(true)
-  expect(svg?.props.alt.length > 0).toBe(true)
+  expect(typeof svg?.props.source === 'string' && svg.props.source.startsWith('<svg')).toBe(true)
+  expect(typeof svg?.props.alt === 'string' && svg.props.alt.length > 0).toBe(true)
   await ui.unmount()
 })
 
@@ -372,24 +429,25 @@ test('keeps another mod drawing and uses the terminal fallback', async ($, on) =
   registerUsage(on)
   const ui = await $.ui.mount({
     plugin: 'usage-terminal-test', surface: 'terminal', component: 'AbovePrompt',
-    props: { hasSurvey: false, isWorking: false, maxRows: 8, bodyColumns: 100, scroll: { offset: 0, bodyRows: 8 }, view: {} },
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 100, scroll: { offset: 0, bodyRows: 8 }, view: {} },
   })
   expect((await ui.find({ type: 'Text', text: 'Other mod status' }))?.text).toBe('Other mod status')
   expect(await ui.find({ type: 'Svg' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /5h/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /✻/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /\$4.32/ })).toBeDefined()
-  const claude = usageGroups({}, mapSessionUsage(usage, now), now)[0][0]
+  const claude = usageGroups({}, mapSessionUsage(usage, now), now)[0]![0]
+  if (!claude) throw new Error('expected claude')
   expect(terminalBar(claude)).toContain('│')
   expect(terminalBar(claude)).toContain('█')
   expect(terminalBar(claude)).toContain('░')
   await ui.unmount()
 })
 
-test('reads Codex quota from the newest artifact that contains it', async ($, on) => {
+test('reads Codex quota from an older artifact when the newest is locked', async ($, on) => {
   mock.clock(on)
   mock.env(on, { OS: 'Linux', HOME: '/home/test', PURSER_STATE_DIR: '/shared/purser-state' })
-  on('session.usage', () => ({ value: { context: { window: 200_000 }, rateLimits: [] } }))
+  on('session.usage', () => ({ value: { context: { window: 200_000 }, rateLimits: [] } as unknown as Awaited<ReturnType<EngineInterface['session']['usage']>> }))
   const newest = `${'a'.repeat(64)}.json`
   const prior = `${'b'.repeat(64)}.json`
   const reads: string[] = []
@@ -406,7 +464,7 @@ test('reads Codex quota from the newest artifact that contains it', async ($, on
     const snapshot = quotaRecord(55, 65)
     snapshot.codex_quota['5h_resets_at'] = new Date(Date.now() + 60 * 60_000).toISOString()
     snapshot.codex_quota['7d_resets_at'] = new Date(Date.now() + 24 * 60 * 60_000).toISOString()
-    return { value: e.path.endsWith(newest) ? '{"incomplete":true}' : JSON.stringify(snapshot) }
+    return e.path.endsWith(newest) ? { deny: 'ERROR_SHARING_VIOLATION' } : { value: JSON.stringify(snapshot) }
   })
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -415,7 +473,7 @@ test('reads Codex quota from the newest artifact that contains it', async ($, on
   registerUsage(on)
   const ui = await $.ui.mount({
     plugin: 'usage-codex-test', surface: 'terminal', component: 'AbovePrompt',
-    props: { hasSurvey: false, isWorking: false, maxRows: 8, bodyColumns: 100, scroll: { offset: 0, bodyRows: 8 }, view: {} },
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 100, scroll: { offset: 0, bodyRows: 8 }, view: {} },
   })
   expect(listed).toHaveLength(2)
   expect(listed.some(path => path.replace(/\\/g, '/').toLowerCase().endsWith('/shared/purser-state/bundle_artifacts'))).toBe(true)
@@ -428,8 +486,8 @@ test('reads Codex quota from the newest artifact that contains it', async ($, on
 test('omits the Codex model pill while preserving quota pills and their brand mark', () => {
   const codex = { ...readQuotaSnapshot([quotaRecord()], now), model: 'gpt-6.1-terra', effort: 'medium' }
   const groups = usageGroups(codex, { quota: {} }, now)
-  expect(groups[0].map(pill => pill.id)).toEqual(['codex-5h', 'codex-7d'])
-  expect(groups[0][0].brandMark).toBe('codex')
+  expect(groups[0]!.map(pill => pill.id)).toEqual(['codex-5h', 'codex-7d'])
+  expect(groups[0]![0]!.brandMark).toBe('codex')
   expect(usageGroups({ ...codex, fiveHour: undefined, sevenDay: undefined }, { quota: {} }, now)).toEqual([])
 })
 
@@ -439,36 +497,46 @@ test('colors role pills by agent case-insensitively with a neutral fallback', ()
     ['AGY', '#8E75B2'], ['OpenCode', '#0D9488'], ['Cursor', '#2563EB'], ['other', '#788797'],
   ]) {
     const pills = usageGroups({}, { quota: {} }, now, agentFiles, { coder: agent, reviewer: agent })[0]
+    if (!pills) throw new Error('expected pills')
     expect(pills.map(pill => pill.color)).toEqual([color, color, '#0D9488'])
-    expect(pillSvg(pills[0])).toContain(`fill:${color}22`)
+    expect(pillSvg(pills[0]!)).toContain(`fill:${color}22`)
   }
 })
 
 test('shows the latest artifact model and effort in the coder pill with its selected agent color', () => {
   const codex = readCodexModel(['invalid json', JSON.stringify({ model: 'gpt-6.1-sol', effort: 'medium' }), { model: 'older-model' }])
   const pills = usageGroups(codex, { quota: {} }, now, undefined, { coder: 'codex' })[0]
+  if (!pills) throw new Error('expected pills')
   expect(pills).toHaveLength(1)
-  expect(pills[0]).toMatchObject({
+  expect(pills[0]!).toMatchObject({
     id: 'coder', label: 'coder', value: 'gpt-6.1-sol · medium', color: '#10A37F',
     detail: 'Coder selected for Purser; latest model gpt-6.1-sol',
   })
-  expect(usageGroups({ model: 'gpt-6.1-sol' }, { quota: {} }, now, undefined, { coder: 'codex' })[0][0].value).toBe('gpt-6.1-sol')
+  expect(usageGroups({ model: 'gpt-6.1-sol' }, { quota: {} }, now, undefined, { coder: 'codex' })[0]![0]!.value).toBe('gpt-6.1-sol')
 })
 
 test('falls back to the selected coder name when no artifact model is known', () => {
   const codex = readCodexModel(['invalid json', { model: '' }])
-  expect(usageGroups(codex, { quota: {} }, now, undefined, { coder: 'codex' })[0][0]).toMatchObject({
+  expect(usageGroups(codex, { quota: {} }, now, undefined, { coder: 'codex' })[0]![0]!).toMatchObject({
     id: 'coder', value: 'codex', color: '#10A37F', detail: 'Coder selected for Purser',
   })
 })
 
 test('keeps the selected Claude name when a Codex artifact model is present', () => {
-  expect(usageGroups({ model: 'gpt-6.1-sol', effort: 'medium' }, { quota: {} }, now, undefined, { coder: 'claude' })[0][0]).toMatchObject({
+  expect(usageGroups({ model: 'gpt-6.1-sol', effort: 'medium' }, { quota: {} }, now, undefined, { coder: 'claude' })[0]![0]!).toMatchObject({
     id: 'coder', value: 'claude', color: '#D97757', detail: 'Coder selected for Purser',
   })
 })
 
-test('keeps the desktop pill band below the board across refreshes and optional read failures', async ($, on) => {
+test('keeps the desktop pill band below the board across refreshes and optional read failures', { plugins: [{
+  name: 'refresh-observer', tier: 'prepend',
+  register(on) {
+    on('clock.every', async ($, e, next) => {
+      await $.ui.log('fixture refresh timer')
+      return next(e)
+    })
+  },
+}] }, async ($, on) => {
   const clock = mock.clock(on)
   mock.env(on, { OS: 'Linux', OSTYPE: 'linux-gnu', HOSTTYPE: 'x86_64', HOME: '/home/pill-refresh', PURSER_STATE_DIR: '/refresh-state' })
   const repo = '/pill-refresh'
@@ -476,25 +544,28 @@ test('keeps the desktop pill band below the board across refreshes and optional 
   const key = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 16)
   const id = 'a'.repeat(64)
   let phase = 'healthy'
+  let timers = 0
+  on('ui.log', (_$, e) => { if (e.text === 'fixture refresh timer') timers++; return { value: undefined } })
   let release: (() => void) | undefined
   let configReads = 0
-  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'git' ? `${repo}\n` : key, stderr: '' } }))
+  on('process.run', (_$, e) => ({ value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: e.argv[0] === 'git' ? `${repo}\n` : key, stderr: '' } }))
   on('session.cwd', () => ({ value: repo }))
   on('session.usage', () => phase === 'healthy' ? { value: usage } : { deny: 'temporary session usage failure' })
   on('fs.list', (_$, e) => {
     const path = e.path.replace(/\\/g, '/')
-    if (path.endsWith('/.orchestrator')) return { value: [{ name: 'config.toml', kind: 'file', size: selectedConfig.length, mtimeMs: phase === 'healthy' ? 1 : 2 }] }
+    if (path.endsWith('/.orchestrator')) return { value: [{ name: 'config.toml', kind: 'file', size: selectedConfig.length, mtimeMs: phase === 'healthy' ? 1 : 2 }] as unknown as Awaited<ReturnType<EngineInterface['fs']['list']>> }
     if (path.endsWith('/async_jobs') && phase === 'locked') return { deny: 'ERROR_SHARING_VIOLATION' }
-    if (path.endsWith('/async_jobs') || path.endsWith('/bundle_artifacts')) return { value: [{ name: `${id}.json`, kind: 'file', size: 100, mtimeMs: 1 }] }
+    if (path.endsWith('/async_jobs') || path.endsWith('/bundle_artifacts')) return { value: [{ name: `${id}.json`, kind: 'file', size: 100, mtimeMs: 1 }] as unknown as Awaited<ReturnType<EngineInterface['fs']['list']>> }
     return { value: [] }
   })
   on('fs.read', async (_$, e) => {
     const path = e.path.replace(/\\/g, '/')
     if (path.endsWith('/.orchestrator/config.toml')) {
       configReads++
+      const config = phase === 'healthy' || phase === 'pending' ? selectedConfig : selectedConfig.replace('gemini-3.8-flash-high', 'gemini-4-hydrogen')
       if (phase === 'pending') await new Promise<void>(resolve => { release = resolve })
       if (phase === 'locked') return { deny: 'ERROR_SHARING_VIOLATION' }
-      return { value: selectedConfig }
+      return { value: config }
     }
     if (path.includes('/async_jobs/')) return { value: JSON.stringify({ jobId: id, call: 'coder', call_key: id, project_key: key }) }
     if (path.includes('/codex_exec_mcp/jobs/')) return { value: JSON.stringify({ jobId: id, call: 'coder', state: 'RUNNING', label: 'refresh job', startedAt: Date.now() / 1000, acceptedAt: Date.now() / 1000 }) }
@@ -508,30 +579,41 @@ test('keeps the desktop pill band below the board across refreshes and optional 
   // Mount the actual plugin: hooks/register.ts supplies the production mod order.
   const ui = await $.ui.mount({
     plugin: 'purser', surface: 'desktop', component: 'AbovePrompt',
-    props: { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 40, scroll: { offset: 0, bodyRows: 20 }, view: {} },
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 40, scroll: { offset: 0, bodyRows: 20 }, view: {} },
   })
-  for (const nextPhase of ['healthy', 'pending', 'locked', 'recovered']) {
+  for (const nextPhase of ['healthy', 'pending', 'retry', 'locked', 'recovered']) {
     phase = nextPhase
     if (phase !== 'healthy') await clock.advance(5000)
     const tree = await ui.find({ type: 'Box' })
-    const nodes: any[] = []
-    const visit = node => { nodes.push(node); for (const child of node.children ?? []) visit(child) }
+    if (!tree) throw new Error('expected rendered tree')
+    const nodes: (typeof tree)[] = []
+    const visit = (node: NonNullable<typeof tree>) => { nodes.push(node); for (const child of node.children ?? []) visit(child as NonNullable<typeof tree>) }
     visit(tree)
     const band = nodes.find(node => node.props?.key === 'purser-usage-band')
-    expect(nodes.find(node => node.type === 'Svg' && node.props.alt.startsWith('codex 5h'))?.props.source).toContain('height="24"')
+    expect(nodes.find(node => node.type === 'Svg' && typeof node.props.alt === 'string' && node.props.alt.startsWith('codex 5h'))?.props.source).toContain('height="24"')
     expect(await ui.find({ type: 'Button', key: 'purser-board-details' })).toBeDefined()
     expect(band?.props).toMatchObject({ width: 40, flexDirection: 'row', flexWrap: 'wrap' })
-    expect(band?.children.every(node => node.props.flexShrink === 0)).toBe(true)
+    expect(band?.children.every(node => typeof node === 'object' && node !== null && 'props' in node && typeof node.props === 'object' && node.props !== null && 'flexShrink' in node.props && node.props.flexShrink === 0)).toBe(true)
     if (phase === 'pending') {
       expect(configReads).toBe(2)
+    }
+    if (phase === 'retry') {
+      expect(configReads).toBe(3)
+      expect(nodes.find(node => node.type === 'Svg' && node.props.alt === 'Reviewer selected for Purser')?.props.source).toContain('gemini-4-hydrogen')
       release!()
     }
+    if (phase === 'recovered') {
+      const reviewer = nodes.find(node => node.type === 'Svg' && node.props.alt === 'Reviewer selected for Purser')
+      expect(reviewer?.props.source).toContain('gemini-4-hydrogen')
+    }
   }
+  expect(timers).toBe(5) // One shared refresh at mount and each of four advances.
   await ui.unmount()
 })
 
 test('ellipsizes long pill values at narrow widths without scaling the SVG font or height', () => {
-  const pill = usageGroups({}, { quota: {} }, now, undefined, { reviewer: 'agy', model: 'gemini-' + 'long-model-name-'.repeat(8) })[0][0]
+  const pill = usageGroups({}, { quota: {} }, now, undefined, { reviewer: 'agy', model: 'gemini-' + 'long-model-name-'.repeat(8) })[0]![0]
+  if (!pill) throw new Error('expected pill')
   const svg = pillSvg(pill, 240)
   expect(Number(/<svg[^>]* width="(\d+)"/.exec(svg)?.[1]) <= 240).toBe(true)
   expect(svg).toContain('height="24"')

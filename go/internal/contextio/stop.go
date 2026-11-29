@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -123,7 +124,26 @@ func Stop(event map[string]any, started time.Time) []byte {
 			// Confirm the board independently of any still-missing dispatch lines.
 			boardShown := hasBoard && boardDisplayed(joined, board)
 			if boardShown {
-				display := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", session, str(event["transcript_path"]), latestUser)))
+				// Tail-relative indexes repeat once the bounded transcript reader rolls over.
+				identity := fmt.Sprintf("%s\x00%d", str(event["transcript_path"]), latestUser)
+				if latestUser >= 0 && str(records[latestUser]["uuid"]) != "" {
+					identity = str(records[latestUser]["uuid"])
+				}
+				// Distinct assistant deliveries within one turn count independently;
+				// a Stop retry observing the same delivery must not count it again.
+				for _, record := range records[latestUser+1:] {
+					if transcriptRecordType(record) != "assistant" || str(record["uuid"]) == "" {
+						continue
+					}
+					content, _ := record["message"].(map[string]any)
+					if content == nil {
+						content = record
+					}
+					if boardDisplayed(transcriptText(content["content"]), board) {
+						identity = str(record["uuid"])
+					}
+				}
+				display := sha256.Sum256([]byte(session + "\x00" + identity))
 				markBoardDisplayed(dispatch, hex.EncodeToString(display[:]))
 			}
 			if all && (!hasBoard || boardShown) {
@@ -469,7 +489,12 @@ func markBoardDisplayed(dispatch map[string]any, display string) {
 		}
 		func() {
 			if root := str(job["repoRoot"]); root != "" {
-				digest := sha256.Sum256([]byte(resolve(root)))
+				root = resolve(root)
+				// Match the apply writer's lock identity on each platform.
+				if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+					root = strings.ToLower(root)
+				}
+				digest := sha256.Sum256([]byte(root))
 				lockPath := filepath.Join(stateRoot(), "codex_exec_mcp", "apply", hex.EncodeToString(digest[:])+".lock")
 				if os.MkdirAll(filepath.Dir(lockPath), 0700) != nil {
 					return

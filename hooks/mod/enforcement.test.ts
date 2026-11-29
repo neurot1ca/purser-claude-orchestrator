@@ -19,7 +19,7 @@ const options = { plugins: [
 function stubGo(
   on: On, stdout: string, calls: string[], toasts: string[],
   env: Record<string, string> = { OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: 'AMD64' },
-  uname = { exitCode: 1, stdout: '' },
+  uname = { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 1, stdout: '' },
   binary = '/bin/purser-hook-windows-amd64.exe',
   outcome?: () => { deny?: string; exitCode?: number; stdout?: string; stderr?: string } | undefined,
   markerWrites: string[] = [],
@@ -32,38 +32,38 @@ function stubGo(
   on('process.run', (_$, e) => {
     if (e.argv[0] === 'uname') {
       expect(e.argv).toEqual(['uname', '-s', '-m'])
-      expect(e.init!.timeoutMs).toBe(1000)
+      expect(e.init!.timeoutMs!).toBe(1000)
       return { value: { ...uname, stderr: '' } }
     }
     expect(e.argv[0]!.replace(/\\/g, '/').endsWith(binary)).toBe(true)
     const request = JSON.parse(e.init!.stdin!)
     if (e.argv[1] === 'mcp-handoff') {
       expect(request.hook_event_name).toBe('PreToolUse')
-      expect(e.init!.timeoutMs).toBe(10000)
-      calls.push(e.init!.stdin)
+      expect(e.init!.timeoutMs!).toBe(10000)
+      calls.push(e.init!.stdin!)
       const result = outcome?.()
       if (result?.deny) return { deny: result.deny }
-      return { value: { exitCode: result?.exitCode ?? 0, stdout: result?.stdout ?? '{"written":true}', stderr: result?.stderr ?? '' } }
+      return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: result?.exitCode ?? 0, stdout: result?.stdout ?? '{"written":true}', stderr: result?.stderr ?? '' } }
     }
     if (request.hook_event_name === 'PostToolUse' || request.hook_event_name === 'PostToolUseFailure') {
       expect(e.argv[1]).toBe('enforce')
-      expect(e.init!.timeoutMs).toBe(300000)
+      expect(e.init!.timeoutMs!).toBe(300000)
     } else if (request.hook_event_name === 'WriteUndeliveredMarker') {
-      expect(e.init!.timeoutMs).toBe(1000)
+      expect(e.init!.timeoutMs!).toBe(1000)
     } else {
-      expect(e.init!.timeoutMs).toBe(60000)
+      expect(e.init!.timeoutMs!).toBe(60000)
     }
     if (request.hook_event_name === 'WriteUndeliveredMarker') {
-      markerWrites.push(e.init!.stdin)
-      expect(e.init!.timeoutMs).toBe(1000)
+      markerWrites.push(e.init!.stdin!)
+      expect(e.init!.timeoutMs!).toBe(1000)
       const result = markerOutcome?.()
       if (result?.deny) return { deny: result.deny }
-      return { value: { exitCode: result?.exitCode ?? 0, stdout: result?.stdout ?? '{"written":true}', stderr: '' } }
+      return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: result?.exitCode ?? 0, stdout: result?.stdout ?? '{"written":true}', stderr: '' } }
     }
-    calls.push(e.init!.stdin)
+    calls.push(e.init!.stdin!)
     const result = outcome?.()
     if (result?.deny) return { deny: result.deny }
-    return { value: { exitCode: result?.exitCode ?? 0, stdout: result?.stdout ?? stdout, stderr: '' } }
+    return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: result?.exitCode ?? 0, stdout: result?.stdout ?? stdout, stderr: '' } }
   })
   on('ui.toast', (_$, e) => {
     toasts.push(e.text)
@@ -88,9 +88,30 @@ function postEvent(hook_event_name: 'PostToolUse' | 'PostToolUseFailure') {
   return {
     hook_event_name, session_id: 'p66-session', cwd: 'C:/p66-repo',
     tool_name: 'mcp__plugin_purser_codex-main__codex', tool_use_id: 'post-call',
-    tool_response: { content: 'done' },
+    tool_response: { content: 'done' }, tool_input: {}, error: '',
   }
 }
+
+test('caches platform detection while continuing to enforce every call', async ($, on) => {
+  let envReads = 0
+  let calls = 0
+  on('env.get', (_$, e) => {
+    envReads++
+    return { value: e.name === 'OS' ? 'Windows_NT' : e.name === 'PROCESSOR_ARCHITECTURE' ? 'AMD64' : undefined }
+  })
+  on('classic.PostToolUse', () => ({}))
+  on('process.run', (_$, e) => {
+    expect(e.argv[0]!.replace(/\\/g, '/').endsWith('/bin/purser-hook-windows-amd64.exe')).toBe(true)
+    calls++
+    return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '{}', stderr: '' } }
+  })
+  await $.classic.PostToolUse(postEvent('PostToolUse'))
+  const firstReads = envReads
+  await $.classic.PostToolUse(postEvent('PostToolUse'))
+  expect(firstReads).toBe(4)
+  expect(envReads).toBe(firstReads)
+  expect(calls).toBe(2)
+})
 
 test('maps Go Post outputs for both hook events', options, async ($, on) => {
   const calls: string[] = []
@@ -110,12 +131,12 @@ test('maps Go Post outputs for both hook events', options, async ($, on) => {
     additionalContext: ['review required'],
   })
   expect(toasts).toContain('Purser post review complete')
-  expect(JSON.parse(calls[0])).toMatchObject({ hook_event_name: 'PostToolUse', tool_use_id: 'post-call' })
+  expect(JSON.parse(calls.at(0) ?? '')).toMatchObject({ hook_event_name: 'PostToolUse', tool_use_id: 'post-call' })
 
   const failure = await $.classic.PostToolUseFailure(postEvent('PostToolUseFailure'))
   expect(failure).toEqual({ additionalContext: ['outcome unknown'] })
   expect(toasts).toContain('Purser failure recorded')
-  expect(JSON.parse(calls[1])).toMatchObject({ hook_event_name: 'PostToolUseFailure', tool_use_id: 'post-call' })
+  expect(JSON.parse(calls.at(1) ?? '')).toMatchObject({ hook_event_name: 'PostToolUseFailure', tool_use_id: 'post-call' })
 })
 
 test('empty Go Post response passes through', options, async ($, on) => {
@@ -158,7 +179,7 @@ test('an empty Go Post object, as after an acceptance, adds nothing', options, a
 test('nonzero Go Post exit preserves the host result and requires FULL review', options, async ($, on) => {
   const calls: string[] = []
   const toasts: string[] = []
-  stubGo(on, postOutput, calls, toasts, undefined, undefined, undefined, () => ({ exitCode: 7 }))
+  stubGo(on, postOutput, calls, toasts, undefined, undefined, undefined, () => ({ isStdoutTruncated: false, isStderrTruncated: false, exitCode: 7 }))
   on('classic.PostToolUse', () => ({}))
   on('classic.PostToolUseFailure', () => ({}))
 
@@ -289,11 +310,11 @@ test('valid MCP handoff publishes identity and forwards original input unchanged
   stubGo(on, '', calls, toasts)
   stubToolCall(on, toolCalls)
 
-  const input = { tool: 'mcp__plugin_purser_codex-main__codex', prompt }
+  const input = { tool: 'mcp__plugin_purser_codex-main__codex', prompt } satisfies Parameters<typeof $.tool.call>[0]
   await $.tool.call(input)
 
   expect(calls).toHaveLength(1)
-  expect(JSON.parse(calls[0])).toMatchObject({
+  expect(JSON.parse(calls.at(0) ?? '')).toMatchObject({
     hook_event_name: 'PreToolUse',
     tool_name: input.tool,
     tool_input: { prompt },
@@ -310,7 +331,7 @@ test('handoff publication failure denies before the MCP call', options, async ($
   const calls: string[] = []
   const toasts: string[] = []
   const toolCalls: unknown[] = []
-  stubGo(on, '', calls, toasts, undefined, undefined, undefined, () => ({ exitCode: 1, stderr: 'sharing violation' }))
+  stubGo(on, '', calls, toasts, undefined, undefined, undefined, () => ({ isStdoutTruncated: false, isStderrTruncated: false, exitCode: 1, stderr: 'sharing violation' }))
   stubToolCall(on, toolCalls)
 
   const result = await $.tool.call({ tool: 'mcp__plugin_purser_codex-main__codex', prompt })

@@ -1,6 +1,8 @@
 package enforce
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,14 @@ import (
 )
 
 func TestPostBoardCountsOnlyConfirmedFinishedDisplays(t *testing.T) {
+	for _, assistantIDs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("assistantIDs=%t", assistantIDs), func(t *testing.T) {
+			testPostBoardDisplays(t, assistantIDs)
+		})
+	}
+}
+
+func testPostBoardDisplays(t *testing.T, assistantIDs bool) {
 	root := preTempDir(t)
 	repo := filepath.Join(root, "repo")
 	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0700); err != nil {
@@ -45,8 +55,11 @@ func TestPostBoardCountsOnlyConfirmedFinishedDisplays(t *testing.T) {
 		}
 	}
 	for display := 1; display <= 2; display++ {
-		// A new genuine user message identifies a new display turn.
-		transcript := strings.Repeat("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Next\"}}\n", display)
+		// A bounded transcript tail may put distinct user turns at the same index.
+		transcript := fmt.Sprintf("{\"type\":\"user\",\"uuid\":\"user-%d\",\"message\":{\"role\":\"user\",\"content\":\"Next\"}}\n", display)
+		if assistantIDs {
+			transcript = "{\"type\":\"user\",\"uuid\":\"same-user\",\"message\":{\"role\":\"user\",\"content\":\"Next\"}}\n"
+		}
 		if err := os.WriteFile(stringValue(event["transcript_path"]), []byte(transcript), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -69,6 +82,15 @@ func TestPostBoardCountsOnlyConfirmedFinishedDisplays(t *testing.T) {
 			"⚓ Task | Model | State | ETA | Review | Apply", "⚓ Görev | Model | Durum | Süre | İnceleme | Uygulama",
 			"coding", "kodlanıyor", "coded · fetching result", "kodlandı · sonuç alınıyor",
 		).Replace(visible)
+		if assistantIDs {
+			record, err := json.Marshal(map[string]any{"type": "assistant", "uuid": fmt.Sprintf("delivery-%d", display), "message": map[string]any{"content": visible}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(stringValue(event["transcript_path"]), append([]byte(transcript), record...), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		event["last_assistant_message"] = visible
 		contextio.Stop(event, time.Now())
 		check(display)
@@ -95,5 +117,14 @@ func TestPostBoardCountsOnlyConfirmedFinishedDisplays(t *testing.T) {
 	active := readBoardJSON(filepath.Join(root, "codex_exec_mcp", "jobs", activeID+".json"))
 	if boardNumber(active["boardDisplayCount"]) != 0 {
 		t.Fatal("active job counted as a finished display")
+	}
+	job := readBoardJSON(filepath.Join(root, "codex_exec_mcp", "jobs", id+".json"))
+	job["boardDisplayCount"], job["finishedAt"] = 0, time.Now().Add(-time.Hour).Unix()
+	job["applyState"], job["appliedAt"] = "applied", time.Now().Unix()
+	if err := atomicAdmissionJSON(filepath.Join(root, "codex_exec_mcp", "jobs", id+".json"), job); err != nil {
+		t.Fatal(err)
+	}
+	if board := postProjectJobBoard(root, event, repo, project); strings.Contains(board, "Finished") {
+		t.Fatal("recent apply revived a job finished an hour ago")
 	}
 }
