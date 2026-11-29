@@ -69,6 +69,13 @@ func (s *mcpServer) handle(line []byte) {
 		}{-32700, "Parse error"}})
 		return
 	}
+	if err := checkMCPDuplicateKeys(line); err != nil {
+		s.send(rpcReply{"2.0", json.RawMessage("null"), nil, struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		}{-32700, "Parse error"}})
+		return
+	}
 	if json.Unmarshal(line, &message) != nil || message == nil {
 		return
 	}
@@ -212,6 +219,17 @@ func (s *mcpServer) runCall(ctx context.Context, key string, id json.RawMessage,
 			if !remoteToolAllowed(tool) {
 				result = legacyError(nil, "tool is not available remotely: "+tool)
 				return
+			}
+			if tool == "codex_apply" {
+				if id, _ := args["jobId"].(string); id != "" {
+					if boundaryErr := remoteJobRepoError(s.remote, id); boundaryErr != "" {
+						result = legacyError(nil, boundaryErr)
+						return
+					}
+				} else {
+					result = legacyError(nil, "invalid jobId")
+					return
+				}
 			}
 			if tool == "codex_apply" && args["acceptOnly"] != true {
 				if messageErr := remoteCommitMessageError(args); messageErr != "" {

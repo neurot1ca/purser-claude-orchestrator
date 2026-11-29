@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,10 @@ var registerSessionOwner = watchSessionOwner
 func monitorSessionOwner(ctx context.Context, owner waiter.Owner, stderr io.Writer) (<-chan struct{}, error) {
 	done := make(chan struct{})
 	actual, err := waiter.PinOwner(owner.PID)
+	if errors.Is(err, os.ErrNotExist) {
+		close(done)
+		return done, nil
+	}
 	if err == nil && actual != owner {
 		close(done)
 		return done, nil
@@ -25,6 +30,10 @@ func monitorSessionOwner(ctx context.Context, owner waiter.Owner, stderr io.Writ
 	}
 	if err != nil {
 		stop()
+		if errors.Is(err, os.ErrNotExist) {
+			close(done)
+			return done, nil
+		}
 		return nil, err
 	}
 	actual, err = waiter.PinOwner(owner.PID)

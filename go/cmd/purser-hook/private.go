@@ -22,6 +22,7 @@ import (
 	"purser-hook/internal/obsidian"
 	"purser-hook/internal/pluginroot"
 	"purser-hook/internal/policy"
+	"purser-hook/internal/projectkey"
 )
 
 var launchPrivateChild = jobs.LaunchDetached
@@ -69,6 +70,14 @@ func privateMain() (code int) {
 	}
 	if os.Args[1] == "quota-wake" {
 		return quotaWakeMain(os.Args[2:])
+	}
+	if os.Args[1] == "project-key" {
+		if len(os.Args) != 3 {
+			privateError(errors.New("usage: purser-hook project-key <repository-root>"))
+			return 2
+		}
+		_, _ = fmt.Fprintln(os.Stdout, projectkey.For(os.Args[2]))
+		return 0
 	}
 	if os.Args[1] == "cleanup" {
 		if len(os.Args) != 3 {

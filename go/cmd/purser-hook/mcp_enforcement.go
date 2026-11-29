@@ -17,6 +17,15 @@ func decodeMCPHandoff(data []byte, value any) error {
 	if len(data) > enforce.MCPHandoffLimit {
 		return errors.New("MCP handoff input too large")
 	}
+	if err := checkMCPDuplicateKeys(data); err != nil {
+		return err
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	return d.Decode(value)
+}
+
+func checkMCPDuplicateKeys(data []byte) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	var walk func() error
@@ -59,9 +68,7 @@ func decodeMCPHandoff(data []byte, value any) error {
 	if _, err := d.Token(); err != io.EOF {
 		return errors.New("trailing MCP handoff data")
 	}
-	d = json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
-	return d.Decode(value)
+	return nil
 }
 
 // prepareMCPCall joins one MCP call to the exact hook-published identity. The

@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -38,16 +37,14 @@ func remoteToolAllowed(name string) bool {
 	return false
 }
 func sameRemotePath(a, b string) bool {
-	aa, e1 := filepath.Abs(a)
-	bb, e2 := filepath.Abs(b)
+	aa, e1 := filepath.EvalSymlinks(a)
+	bb, e2 := filepath.EvalSymlinks(b)
 	if e1 != nil || e2 != nil {
 		return false
 	}
-	if runtime.GOOS == "windows" {
-		aa = strings.ToLower(aa)
-		bb = strings.ToLower(bb)
-	}
-	return filepath.Clean(aa) == filepath.Clean(bb)
+	ai, e1 := os.Stat(aa)
+	bi, e2 := os.Stat(bb)
+	return e1 == nil && e2 == nil && os.SameFile(ai, bi)
 }
 func remoteDeny(v map[string]any) (bool, string) {
 	h, _ := v["hookSpecificOutput"].(map[string]any)
@@ -411,19 +408,53 @@ func remoteHostDiff(c *remoteConfig, args map[string]any) map[string]any {
 	if err != nil {
 		return legacyError(nil, err.Error())
 	}
-	var worktree, snapshot string
+	var worktree, snapshot, repo string
 	rec.Get("worktreePath", &worktree)
 	rec.Get("snapshot", &snapshot)
+	rec.Get("repoRoot", &repo)
 	if worktree == "" || snapshot == "" {
 		return legacyError(nil, "job has no worktree snapshot")
 	}
+	if repo == "" {
+		repo = worktree
+	}
+	if !sameRemotePath(repo, c.repo) {
+		return legacyError(nil, "job repository does not match pinned repository")
+	}
+	index, err := gitIndexPath(worktree)
+	if err != nil {
+		return legacyError(nil, err.Error())
+	}
+	indexData, err := os.ReadFile(index)
+	if err != nil {
+		return legacyError(nil, err.Error())
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(index), "purser-remote-index-")
+	if err != nil {
+		return legacyError(nil, err.Error())
+	}
+	tmpIndex := tmp.Name()
+	defer func() {
+		_ = fsretry.Retry(func() error { return os.Remove(tmpIndex) }, 2*time.Second)
+	}()
+	if _, err = tmp.Write(indexData); err == nil {
+		err = tmp.Close()
+	} else {
+		_ = tmp.Close()
+	}
+	if err != nil {
+		return legacyError(nil, err.Error())
+	}
+	env := replaceRemoteEnv(os.Environ(), "GIT_INDEX_FILE", tmpIndex)
 	cmd := proc.Hide(exec.Command("git", "add", "-N", "."))
 	cmd.Dir = worktree
+	cmd.Env = env
 	if out, e := cmd.CombinedOutput(); e != nil {
 		return legacyError(nil, strings.TrimSpace(string(out)))
 	}
 	cmd = proc.Hide(exec.Command("git", "diff", snapshot))
 	cmd.Dir = worktree
+	cmd.Env = env
 	out, e := cmd.Output()
 	if e != nil {
 		return legacyError(nil, e.Error())
@@ -432,6 +463,46 @@ func remoteHostDiff(c *remoteConfig, args map[string]any) map[string]any {
 		out = out[:400<<10]
 	}
 	return map[string]any{"content": []any{map[string]any{"type": "text", "text": string(out)}}}
+}
+
+func gitIndexPath(repo string) (string, error) {
+	cmd := proc.Hide(exec.Command("git", "rev-parse", "--git-path", "index"))
+	cmd.Dir = repo
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(repo, path)
+	}
+	return path, nil
+}
+
+func replaceRemoteEnv(env []string, key, value string) []string {
+	result := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(name, key) {
+			result = append(result, entry)
+		}
+	}
+	return append(result, key+"="+value)
+}
+
+func remoteJobRepoError(c *remoteConfig, id string) string {
+	if !remoteJobID.MatchString(id) {
+		return "invalid jobId"
+	}
+	rec, err := jobs.Read(filepath.Join(stateRoot(), "codex_exec_mcp", "jobs", id+".json"))
+	if err != nil {
+		return err.Error()
+	}
+	var repo string
+	if !rec.Get("repoRoot", &repo) || repo == "" || !sameRemotePath(repo, c.repo) {
+		return "job repository does not match pinned repository"
+	}
+	return ""
 }
 
 func remoteMain(args []string) int {
