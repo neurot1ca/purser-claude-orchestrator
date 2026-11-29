@@ -3,6 +3,16 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.255 — 2026-11-29
+- **Fixed:** `/purser:optimize` recognizes MCP servers correctly, strips `skill:` prefixes and reads TOML with inline comments.
+- **Fixed:** the reviewer CLI passes prompts safely, caps review materials and accepts readiness findings on removed lines; agy accepts an effort setting.
+- **Fixed:** shell commands can no longer bypass edit delegation, and test evidence and mechanical shadow checks no longer miss processes or scope.
+- **Fixed:** Claude work records reconcile correctly, audit replay is complete, and Obsidian notes and measures redact secrets.
+- **Fixed:** a failing lifecycle hook keeps the earlier hook's result.
+- **Fixed:** job, MCP handoff, thread-record and validation locks are race-free on Windows, macOS and Linux, and parentless detached launches retry without job breakaway.
+- **Fixed:** failure hooks use the configured output field, commit suggestions are shell-escaped per OS, and observation and diagnostic logs stay bounded.
+- **Fixed:** model update notices are tracked per agent family and recognize version names without a suffix.
+
 ## 0.1.254 — 2026-11-29
 - **Fixed:** async `codex_start` keeps hyphenated launch options such as `approval-policy` and `developer-instructions`.
 - **Fixed:** the small-delta reviewer gate reads its thresholds, and async jobs use the project's checks and budgets.
