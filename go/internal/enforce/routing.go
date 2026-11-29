@@ -238,6 +238,37 @@ func recoverReply(event map[string]any, runtimeRoot string, explicitRoot *string
 	replyWithoutOrch := parsed.Code == "MISSING_ORCH_LINE" && promptIsString
 	var record map[string]any
 	var live map[string]any
+	failedTaskChecked, threadFailed := false, false
+	if !parsed.Valid && parsed.Code == "SOL_ROUTE_NEEDS_BASIS" {
+		id, _ := threadID.(string)
+		recorded := ledger.FindByThreadID(filepath.Join(runtimeRoot, "projects", projectKey(root)), id)
+		thread, _ := recorded["live_thread"].(map[string]any)
+		if recorded != nil && thread != nil && parsed.TaskID != nil && parsed.Phase != nil && parsed.Route != nil {
+			if failedTask != nil {
+				threadFailed = failedTask(root, parsed)
+				failedTaskChecked = true
+				if threadFailed {
+					return replyFailure(parsed.Code, parsed.DenialMessage())
+				}
+			}
+			if recorded["task_id"] != *parsed.TaskID {
+				return replyMismatch("THREAD_TASK_MISMATCH", "task", recorded["task_id"], *parsed.TaskID, id)
+			}
+			if thread["phase"] != *parsed.Phase {
+				return replyMismatch("THREAD_PHASE_MISMATCH", "phase", thread["phase"], *parsed.Phase, id)
+			}
+			requestedRank, requestedOK := replyRouteRank(*parsed.Route)
+			recordedRank, recordedOK := replyRouteRank(thread["route"])
+			if requestedOK && recordedOK && requestedRank <= recordedRank {
+				route := thread["route"].(string)
+				parsed.Route = &route
+				parsed.Valid = true
+				parsed.Code = "VALID"
+			} else if requestedOK && recordedOK && requestedRank > recordedRank {
+				return replyRouteEscalation(thread["route"], *parsed.Route, id)
+			}
+		}
+	}
 	if replyWithoutOrch {
 		id, _ := threadID.(string)
 		record = ledger.FindByThreadID(filepath.Join(runtimeRoot, "projects", projectKey(root)), id)
@@ -259,7 +290,14 @@ func recoverReply(event map[string]any, runtimeRoot string, explicitRoot *string
 		if !parsed.Valid {
 			return replyFailure(parsed.Code, parsed.DenialMessage())
 		}
-		failed := failedTask != nil && failedTask(root, parsed)
+		failed := false
+		if failedTask != nil {
+			if failedTaskChecked {
+				failed = threadFailed
+			} else {
+				failed = failedTask(root, parsed)
+			}
+		}
 		id, _ := threadID.(string)
 		recorded := ledger.FindByThreadID(filepath.Join(runtimeRoot, "projects", projectKey(root)), id)
 		if recorded != nil {
@@ -269,9 +307,19 @@ func recoverReply(event map[string]any, runtimeRoot string, explicitRoot *string
 				return replyMismatch("THREAD_TASK_MISMATCH", "task", recordedTask, *parsed.TaskID, id)
 			}
 			if recordedThread != nil && !failed {
-				for _, item := range []struct{ field, code string }{{"phase", "THREAD_PHASE_MISMATCH"}, {"route", "THREAD_ROUTE_MISMATCH"}} {
-					if recordedThread[item.field] != *parsedValue(parsed, item.field) {
-						return replyMismatch(item.code, item.field, recordedThread[item.field], *parsedValue(parsed, item.field), id)
+				if recordedThread["phase"] != *parsed.Phase {
+					return replyMismatch("THREAD_PHASE_MISMATCH", "phase", recordedThread["phase"], *parsed.Phase, id)
+				}
+				if recordedThread["route"] != *parsed.Route {
+					requestedRank, requestedOK := replyRouteRank(*parsed.Route)
+					recordedRank, recordedOK := replyRouteRank(recordedThread["route"])
+					if requestedOK && recordedOK && requestedRank <= recordedRank {
+						route := recordedThread["route"].(string)
+						parsed.Route = &route
+					} else if requestedOK && recordedOK && requestedRank > recordedRank {
+						return replyRouteEscalation(recordedThread["route"], *parsed.Route, id)
+					} else {
+						return replyMismatch("THREAD_ROUTE_MISMATCH", "route", recordedThread["route"], *parsed.Route, id)
 					}
 				}
 			}
@@ -303,6 +351,23 @@ func recoverReply(event map[string]any, runtimeRoot string, explicitRoot *string
 		return ReplyRecovery{Code: route.Code, Message: route.Message, Root: root, Parsed: parsed, Record: record, LiveThread: live, Label: &label, Route: route}
 	}
 	return ReplyRecovery{Code: "VALID", Root: root, Parsed: parsed, Record: record, LiveThread: live, Label: &label, Route: route}
+}
+
+func replyRouteRank(route any) (int, bool) {
+	value, ok := route.(string)
+	if !ok {
+		return 0, false
+	}
+	for rank, known := range []string{"mechanical", "subtle", "normal", "consequential", "escalated"} {
+		if value == known {
+			return rank, true
+		}
+	}
+	return 0, false
+}
+
+func replyRouteEscalation(recorded, requested any, threadID string) ReplyRecovery {
+	return replyFailure("THREAD_ROUTE_MISMATCH", fmt.Sprintf("thread %s was recorded for route %v; this codex-reply requests route %v. Resend with route=%v on this thread, or start a fresh thread (mode new) to escalate.", threadID, recorded, requested, recorded))
 }
 
 func inheritedReplyParse(prompt any, live map[string]any) (policy.OrchParseResult, bool) {
@@ -339,12 +404,6 @@ func replyMismatch(code, field string, old, requested any, threadID string) Repl
 		message = fmt.Sprintf("task id differs from thread %s's task %v; this %s requests %v. Reuse that task or start a fresh thread.", threadID, old, caller, requested)
 	}
 	return replyFailure(code, message)
-}
-func parsedValue(parsed policy.OrchParseResult, field string) *string {
-	if field == "phase" {
-		return parsed.Phase
-	}
-	return parsed.Route
 }
 func joinFields(fields []string) string {
 	result := ""
