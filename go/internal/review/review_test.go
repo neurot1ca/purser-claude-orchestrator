@@ -146,6 +146,26 @@ func TestChangesRequiredNeedsFinding(t *testing.T) {
 	}
 }
 
+func TestNoMaterialWithFindingNormalizesToChangesRequired(t *testing.T) {
+	response := map[string]any{"result": "NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE", "validation": "FAIL", "findings": []any{map[string]any{"code": "BUG", "message": "bad"}}}
+	validated, err := ValidateResponse(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if validated["result"] != "CHANGES_REQUIRED" || validated["normalized"] != "NO_MATERIAL_WITH_FINDINGS_TO_CHANGES_REQUIRED" || len(validated["findings"].([]any)) != 1 {
+		t.Fatalf("validated response = %#v", validated)
+	}
+
+	envelope := []byte(`{"conversation_id":"fixture","status":"SUCCESS","response":"","duration_seconds":0.1,"num_turns":1,"usage":{},"structured_output":{"result":"NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE","validation":"FAIL","findings":[{"code":"BUG","message":"bad"}]}}`)
+	got := parse(envelope)
+	if got.ReviewStatus != "COMPLETED" || got.Result != "CHANGES_REQUIRED" || !got.Normalized || len(got.Findings) != 1 || got.Findings[0] != (Finding{Code: "BUG", Message: "bad"}) {
+		t.Fatalf("native review outcome = %#v", got)
+	}
+	if (CompletedReview{Result: got.Result, Normalized: got.Normalized}).Map()["normalized"] != "NO_MATERIAL_WITH_FINDINGS_TO_CHANGES_REQUIRED" {
+		t.Fatal("normalization was not recorded in the completed review bundle")
+	}
+}
+
 func TestReviewDecisionPrimitives(t *testing.T) {
 	tests := []struct {
 		name, source string

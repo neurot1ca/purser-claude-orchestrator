@@ -31,6 +31,7 @@ type Outcome struct {
 	Result       string    `json:"result"`
 	Validation   string    `json:"validation"`
 	Findings     []Finding `json:"findings,omitempty"`
+	Normalized   bool      `json:"normalized,omitempty"`
 	ErrorCode    string    `json:"error_code,omitempty"`
 }
 
@@ -198,7 +199,7 @@ func buildCommand(request Request) ([]string, error) {
 }
 
 func reviewPrompt(path string) string {
-	return "You are the reviewer. Read and review only the JSON packet at the exact path below. Do not inspect unrelated files, infer hidden reasoning, or accept an implementer narrative. Return only the supplied JSON schema. Use NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE only when the complete diff and supplied contract establish no material issue. Use UNCERTAIN when the diff or context needed to assess the diff is insufficient. The normal absence of orchestrator validation evidence is not by itself grounds for UNCERTAIN; report validation UNKNOWN without inferring that validation ran.\n\nREVIEW_PACKET_PATH=" + path
+	return "You are the reviewer. Read and review only the JSON packet at the exact path below. Do not inspect unrelated files, infer hidden reasoning, or accept an implementer narrative. Return only the supplied JSON schema. Use NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE only when the complete diff and supplied contract establish no material issue, and only with an empty findings list. Use UNCERTAIN when the diff or context needed to assess the diff is insufficient. The normal absence of orchestrator validation evidence is not by itself grounds for UNCERTAIN; report validation UNKNOWN without inferring that validation ran.\n\nREVIEW_PACKET_PATH=" + path
 }
 
 func canonicalJSON(value any) ([]byte, error) {
@@ -313,13 +314,14 @@ func parse(stdout []byte) Outcome {
 		}
 		validatedFindings = append(validatedFindings, Finding{Code: finding["code"], Message: finding["message"]})
 	}
-	if result == "NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE" && len(findings) != 0 {
-		return invalid()
+	normalized := result == "NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE" && len(findings) > 0
+	if normalized {
+		result = "CHANGES_REQUIRED"
 	}
 	if result == "CHANGES_REQUIRED" && len(findings) == 0 {
 		return invalid()
 	}
-	return Outcome{ReviewStatus: "COMPLETED", Result: result, Validation: validation, Findings: validatedFindings}
+	return Outcome{ReviewStatus: "COMPLETED", Result: result, Validation: validation, Findings: validatedFindings, Normalized: normalized}
 }
 
 func unavailable(code string) Outcome {

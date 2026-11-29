@@ -35,6 +35,7 @@ var jsonFence = regexp.MustCompile("(?s)^\\s*```(?:json)?\\s*\\r?\\n(.*?)\\r?\\n
 type CompletedReview struct {
 	Result, Validation                      string
 	Findings                                []Finding
+	Normalized                              bool
 	ConversationID, Reviewer1ModelRequested string
 	DurationSeconds                         *float64
 	Usage                                   map[string]any
@@ -44,7 +45,11 @@ type CompletedReview struct {
 }
 
 func (r CompletedReview) Map() map[string]any {
-	return map[string]any{"review_status": "COMPLETED", "available": true, "provider": r.provider(), "result": r.Result, "validation": r.Validation, "findings": findingMaps(r.Findings), "conversation_id": r.ConversationID, "reviewer1_model_requested": r.Reviewer1ModelRequested, "served_model_attestation": r.attestation()}
+	out := map[string]any{"review_status": "COMPLETED", "available": true, "provider": r.provider(), "result": r.Result, "validation": r.Validation, "findings": findingMaps(r.Findings), "conversation_id": r.ConversationID, "reviewer1_model_requested": r.Reviewer1ModelRequested, "served_model_attestation": r.attestation()}
+	if r.Normalized {
+		out["normalized"] = "NO_MATERIAL_WITH_FINDINGS_TO_CHANGES_REQUIRED"
+	}
+	return out
 }
 
 type UnavailableReview struct {
@@ -377,13 +382,18 @@ func ValidateResponse(value any) (map[string]any, error) {
 		f := item.(map[string]any)
 		clean = append(clean, map[string]any{"code": f["code"], "message": f["message"]})
 	}
-	if result == NoMaterialFinding && len(findings) > 0 {
-		return nil, errors.New("NO_MATERIAL finding verdict cannot include material findings")
+	normalized := result == NoMaterialFinding && len(findings) > 0
+	if normalized {
+		result = ChangesRequired
 	}
 	if result == ChangesRequired && len(findings) == 0 {
 		return nil, errors.New("CHANGES_REQUIRED verdict must include at least one finding")
 	}
-	return map[string]any{"result": result, "validation": validation, "findings": clean}, nil
+	response = map[string]any{"result": result, "validation": validation, "findings": clean}
+	if normalized {
+		response["normalized"] = "NO_MATERIAL_WITH_FINDINGS_TO_CHANGES_REQUIRED"
+	}
+	return response, nil
 }
 
 func ParseBareOrFencedResponse(text string) (map[string]any, error) {

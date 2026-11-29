@@ -388,7 +388,7 @@ func reviewMaterials(ctx context.Context, materials map[string]any, config map[s
 	if provider == "agy" || provider == "codex" {
 		prompt = reviewerPromptWithPacket(ready.Encoded)
 	} else if provider == "cursor" {
-		prompt = "You are the reviewer. Read only the JSON packet at the exact path below. Return only JSON matching the supplied schema file. Do not inspect unrelated files, infer hidden reasoning, or accept an implementer narrative. Use NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE only when the complete diff and supplied contract establish no material issue. Use UNCERTAIN when the diff or context needed to assess the diff is insufficient. Report validation UNKNOWN without inferring that validation ran.\n\nREVIEW_PACKET_PATH=" + packetPath + "\nREVIEW_SCHEMA_PATH=" + filepath.Join(working, "reviewer1-output-schema.json")
+		prompt = "You are the reviewer. Read only the JSON packet at the exact path below. Return only JSON matching the supplied schema file. Do not inspect unrelated files, infer hidden reasoning, or accept an implementer narrative. Use NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE only when the complete diff and supplied contract establish no material issue, and only with an empty findings list. Use UNCERTAIN when the diff or context needed to assess the diff is insufficient. Report validation UNKNOWN without inferring that validation ran.\n\nREVIEW_PACKET_PATH=" + packetPath + "\nREVIEW_SCHEMA_PATH=" + filepath.Join(working, "reviewer1-output-schema.json")
 	}
 	command, err := adapter.BuildCommand(prompt, reviewSchema, config, options)
 	if err != nil {
@@ -457,7 +457,7 @@ func reviewMaterials(ctx context.Context, materials map[string]any, config map[s
 	}
 	result, _ := response["result"].(string)
 	findings, _ := response["findings"].([]any)
-	completed := CompletedReview{Result: result, Validation: response["validation"].(string), Findings: findingsFromAny(findings), ConversationID: parsed["conversation_id"].(string), Reviewer1ModelRequested: RequestedModel(config), DurationSeconds: parsed["duration_seconds"].(*float64), Usage: parsed["usage"].(map[string]any), Provider: provider, ServedModelAttestation: fmt.Sprint(parsed["served_model_attestation"]), RetryCount: retries, RetryRecovered: retries > 0}
+	completed := CompletedReview{Result: result, Validation: response["validation"].(string), Findings: findingsFromAny(findings), Normalized: response["normalized"] != nil, ConversationID: parsed["conversation_id"].(string), Reviewer1ModelRequested: RequestedModel(config), DurationSeconds: parsed["duration_seconds"].(*float64), Usage: parsed["usage"].(map[string]any), Provider: provider, ServedModelAttestation: fmt.Sprint(parsed["served_model_attestation"]), RetryCount: retries, RetryRecovered: retries > 0}
 	if ready.PartialCoverage {
 		completed.Result, completed.Validation = Uncertain, "UNKNOWN"
 		completed.Findings = append(completed.Findings, Finding{Code: "REVIEW_PACKET_PARTIAL_COVERAGE", Message: "Reviewer received a bounded diff excerpt; the complete delegated change requires FULL Claude review."})
