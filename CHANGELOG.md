@@ -3,6 +3,9 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.257 — 2026-11-29
+- **Fixed:** a same-thread send-back that names a lower route reuses the thread's route instead of being refused, and an escalation refusal says how to fix it in one step.
+
 ## 0.1.256 — 2026-11-29
 - **Fixed:** each Claude session keeps its own handoff, so parallel sessions in one project no longer overwrite each other's context.
 - **Fixed:** every hook registration catches errors, the hook mods pass strict type checks, and CI validates the plugin with `--strict` on a pinned CLI.
