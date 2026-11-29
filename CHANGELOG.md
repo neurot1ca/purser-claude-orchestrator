@@ -3,6 +3,12 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.256 — 2026-11-29
+- **Fixed:** each Claude session keeps its own handoff, so parallel sessions in one project no longer overwrite each other's context.
+- **Fixed:** every hook registration catches errors, the hook mods pass strict type checks, and CI validates the plugin with `--strict` on a pinned CLI.
+- **Fixed:** the job bar and Jobs pane share one board snapshot, finished jobs and subagents hide again, usage tiles degrade one by one, and the language lookup is bounded.
+- **Fixed:** a reviewer reply that says no material findings but lists findings is treated as changes required instead of failing the review.
+
 ## 0.1.255 — 2026-11-29
 - **Fixed:** `/purser:optimize` recognizes MCP servers correctly, strips `skill:` prefixes and reads TOML with inline comments.
 - **Fixed:** the reviewer CLI passes prompts safely, caps review materials and accepts readiness findings on removed lines; agy accepts an effort setting.
