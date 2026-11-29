@@ -166,7 +166,7 @@ func compactionAdviceWithRecords(event map[string]any, repository, statePath, se
 			return ""
 		}
 		pct := max(0, int(math.Round(100*(1-float64(postCompactContextTokens)/float64(context)))))
-		notice := map[string]any{"context": context, "percentage": pct, "handoff": filepath.Join(filepath.Dir(statePath), "purser-handoff.md")}
+		notice := map[string]any{"context": context, "percentage": pct, "handoff": sessionHandoffPath(stateRoot(), repositoryProjectKey(repository), session)}
 		word := strings.Builder{}
 		for _, r := range "Reminder" {
 			word.WriteRune(r)
@@ -182,7 +182,7 @@ func compactionAdviceWithRecords(event map[string]any, repository, statePath, se
 		_ = persistChanges()
 		return reminder()
 	}
-	if err := updateAdvisorHandoff(repository, records, context, triggers); err != nil {
+	if err := updateAdvisorHandoff(repository, session, records, context, triggers); err != nil {
 		return ""
 	}
 	id := make([]byte, 16)
@@ -191,7 +191,7 @@ func compactionAdviceWithRecords(event map[string]any, repository, statePath, se
 	}
 	pct := max(0, int(math.Round(100*(1-float64(postCompactContextTokens)/float64(context)))))
 	notice := map[string]any{"context": context, "percentage": pct,
-		"handoff":  filepath.Join(filepath.Dir(statePath), "purser-handoff.md"),
+		"handoff":  sessionHandoffPath(stateRoot(), repositoryProjectKey(repository), session),
 		"triggers": triggers, "blocked": false, "notice_id": hex.EncodeToString(id),
 		"advice_written": false, "advice_turn": 0, "auto_compact": autoCompactModActive()}
 	state["last_suggested_context"], state["reminder_messages"], state["notice_pending"] = context, 0, notice
@@ -476,8 +476,8 @@ func completedCodexTasks(records []map[string]any) (string, map[string]bool) {
 	return latest, completed
 }
 
-func updateAdvisorHandoff(repository string, records []map[string]any, context int, triggers []string) error {
-	path := filepath.Join(stateRoot(), "projects", repositoryProjectKey(repository), "telemetry", "purser-handoff.md")
+func updateAdvisorHandoff(repository, session string, records []map[string]any, context int, triggers []string) error {
+	path := sessionHandoffPath(stateRoot(), repositoryProjectKey(repository), session)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}

@@ -51,7 +51,7 @@ func PreCompact(event map[string]any) {
 	if repository == "" {
 		return
 	}
-	path := filepath.Join(stateRoot(), "projects", repositoryProjectKey(repository), "telemetry", "purser-handoff.md")
+	path := sessionHandoffPath(stateRoot(), repositoryProjectKey(repository), stringValue(event["session_id"]))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return

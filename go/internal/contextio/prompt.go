@@ -26,15 +26,16 @@ func UserPromptSubmit(event map[string]any, processStart time.Time) []byte {
 	language := ""
 	if repository != "" {
 		key = repositoryProjectKey(repository)
-		handoff := filepath.Join(stateRoot(), "projects", key, "telemetry", "purser-handoff.md")
+		session, _ := event["session_id"].(string)
+		handoff := sessionHandoffPath(stateRoot(), key, session)
 		content := ""
 		if data, err := os.ReadFile(handoff); err == nil {
 			content = string(data)
 		}
-		language = projectUserLanguage(stateRoot(), content)
-		statePath = filepath.Join(filepath.Dir(handoff), "compaction_advisor.json")
+		language = projectUserLanguage(stateRoot(), content, handoff)
+		statePath = filepath.Join(stateRoot(), "projects", key, "telemetry", "compaction_advisor.json")
 		recordMaintenanceActivity(stateRoot(), repository, key)
-		if session, _ := event["session_id"].(string); session != "" {
+		if session != "" {
 			queueMaintenanceNotice(statePath, repository, key, session)
 		}
 	}

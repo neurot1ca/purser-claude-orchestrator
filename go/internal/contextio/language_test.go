@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNoticeLanguagePhrase(t *testing.T) {
@@ -46,9 +47,9 @@ func TestSessionStartLanguageFallback(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			context := sessionStartContext(t, map[string]any{
+			context := string(SessionStart(map[string]any{
 				"hook_event_name": "SessionStart", "session_id": "language-test", "source": "startup", "cwd": repo,
-			})
+			}))
 			if !strings.Contains(context, tt.want) {
 				t.Fatalf("SessionStart context %q does not contain %q", context, tt.want)
 			}
@@ -65,5 +66,50 @@ func TestRecordUserLanguageAcceptsEnglishAndIgnoresPlaceholders(t *testing.T) {
 	RecordUserLanguage(root, "<language>")
 	if got := lastUserLanguage(root); got != "English" {
 		t.Fatalf("lastUserLanguage() = %q, want English", got)
+	}
+}
+
+func TestMissingSessionHandoffUsesOnlyProjectLanguage(t *testing.T) {
+	for _, source := range []string{"legacy", "newest session"} {
+		t.Run(source, func(t *testing.T) {
+			root, repo := t.TempDir(), updateSessionTestRepo(t)
+			t.Setenv("PURSER_STATE_DIR", root)
+			project := repositoryProjectKey(repo)
+			other := filepath.Join(root, "projects", project, "telemetry", "purser-handoff.md")
+			if source == "newest session" {
+				older := sessionHandoffPath(root, project, "older-session")
+				if err := os.WriteFile(older, []byte("User language: Turkish\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				setHandoffModTime(t, older, time.Now().Add(-time.Hour))
+				other = sessionHandoffPath(root, project, "other-session")
+			}
+			if err := os.MkdirAll(filepath.Dir(other), 0700); err != nil {
+				t.Fatal(err)
+			}
+			foreign := "# Purser handoff\n## Goal\nUser language: German\nForeign goal\n## Decisions\nForeign decision\n## Next\nForeign next\n"
+			if err := os.WriteFile(other, []byte(foreign), 0600); err != nil {
+				t.Fatal(err)
+			}
+			event := map[string]any{"session_id": "new-session", "source": "compact", "cwd": repo}
+			for _, hook := range []string{"SessionStart", "UserPromptSubmit"} {
+				RecordUserLanguage(root, "Turkish")
+				var got string
+				if hook == "SessionStart" {
+					got = sessionStartContext(t, event)
+				} else {
+					got = string(UserPromptSubmit(event, time.Now()))
+				}
+				if !strings.Contains(got, "Reply to the user in German") || strings.Contains(got, "Foreign") {
+					t.Fatalf("%s lost project language or restored foreign narrative: %s", hook, got)
+				}
+			}
+			if _, err := os.Stat(sessionHandoffPath(root, project, "new-session")); !os.IsNotExist(err) {
+				t.Fatalf("language fallback created session handoff: %v", err)
+			}
+			if data, err := os.ReadFile(other); err != nil || string(data) != foreign {
+				t.Fatalf("language fallback changed other handoff: %q, %v", data, err)
+			}
+		})
 	}
 }

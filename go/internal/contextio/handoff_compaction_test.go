@@ -144,7 +144,7 @@ func TestStateRefreshPreservesEmbeddedNarrativeMarker(t *testing.T) {
 			}
 			if writer == "precompact" {
 				PreCompact(map[string]any{"cwd": repository})
-			} else if err := updateAdvisorHandoff(repository, nil, 123, nil); err != nil {
+			} else if err := updateAdvisorHandoff(repository, "", nil, 123, nil); err != nil {
 				t.Fatal(err)
 			}
 			data, err := os.ReadFile(path)
@@ -158,6 +158,68 @@ func TestStateRefreshPreservesEmbeddedNarrativeMarker(t *testing.T) {
 				t.Fatalf("state refresh suppressed stale narrative warning: %q", got)
 			}
 		})
+	}
+}
+
+func TestSessionHandoffsAreIsolatedAndRestoreBySession(t *testing.T) {
+	root, repository := t.TempDir(), t.TempDir()
+	t.Setenv("PURSER_STATE_DIR", root)
+	if output, err := exec.Command("git", "init", "--quiet", repository).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	project := repositoryProjectKey(repository)
+	paths := map[string]string{}
+	for session, goal := range map[string]string{"session-one": "Goal one", "session-two": "Goal two"} {
+		path := sessionHandoffPath(root, project, session)
+		paths[session] = path
+		if err := os.WriteFile(path, []byte("# Purser handoff\n## Goal\n"+goal+"\n## State\n"+stateStart+"\n"+stateEnd+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := updateAdvisorHandoff(repository, session, nil, 123, nil); err != nil {
+			t.Fatalf("update %s: %v", session, err)
+		}
+	}
+	if paths["session-one"] == paths["session-two"] {
+		t.Fatal("different session ids selected the same handoff file")
+	}
+	for session, goal := range map[string]string{"session-one": "Goal one", "session-two": "Goal two"} {
+		data, err := os.ReadFile(paths[session])
+		if err != nil || !strings.Contains(string(data), goal) {
+			t.Fatalf("%s handoff lost its goal %q: %v %s", session, goal, err, data)
+		}
+	}
+	for session, check := range map[string][2]string{"session-one": {"Goal one", "Goal two"}, "session-two": {"Goal two", "Goal one"}} {
+		got := string(SessionStart(map[string]any{"cwd": repository, "session_id": session, "source": "compact"}))
+		if !strings.Contains(got, check[0]) || strings.Contains(got, check[1]) {
+			t.Fatalf("%s restored wrong handoff: %s", session, got)
+		}
+	}
+}
+
+func TestSessionHandoffDoesNotRestoreLegacyNarrative(t *testing.T) {
+	root, repository := t.TempDir(), t.TempDir()
+	t.Setenv("PURSER_STATE_DIR", root)
+	project := repositoryProjectKey(repository)
+	legacy := filepath.Join(root, "projects", project, "telemetry", "purser-handoff.md")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := []byte("# Purser handoff\n## Goal\nForeign legacy goal\n## Decisions\nForeign legacy decision\n## Next\nForeign legacy next\n")
+	if err := os.WriteFile(legacy, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := sessionHandoffPath(root, project, "new-session")
+	event := map[string]any{"cwd": repository, "session_id": "new-session", "source": "compact"}
+	UserPromptSubmit(event, time.Now())
+	if got := string(SessionStart(event)); strings.Contains(got, "Foreign legacy") {
+		t.Fatalf("new session restored a foreign legacy narrative: %s", got)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("readers created a session handoff: %v", err)
+	}
+	got, err := os.ReadFile(legacy)
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("legacy handoff changed during migration: %q, %v", got, err)
 	}
 }
 

@@ -80,7 +80,7 @@ func TestSessionStartCompactAgentTypeOnlyRestoresMainHandoff(t *testing.T) {
 	t.Setenv("PURSER_STATE_DIR", stateRoot)
 	t.Setenv("USERPROFILE", t.TempDir())
 	repo := updateSessionTestRepo(t)
-	handoff := filepath.Join(stateRoot, "projects", repositoryProjectKey(repo), "telemetry", "purser-handoff.md")
+	handoff := sessionHandoffPath(stateRoot, repositoryProjectKey(repo), "main-session")
 	if err := os.MkdirAll(filepath.Dir(handoff), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestSessionStartFreshDesktopSkipsOnlyHandoff(t *testing.T) {
 			if err := os.WriteFile(rolesPath, []byte("[roles]\ncoder = \"codex\"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			handoffPath := filepath.Join(projectState, "telemetry", "purser-handoff.md")
+			handoffPath := sessionHandoffPath(stateRoot, key, "fresh-desktop-test")
 			if err := os.MkdirAll(filepath.Dir(handoffPath), 0700); err != nil {
 				t.Fatal(err)
 			}

@@ -53,22 +53,22 @@ func SessionStart(event map[string]any) []byte {
 	}
 	handoff := ""
 	projectKey := ""
+	session, _ := event["session_id"].(string)
 	var contentBytes []byte
 	if repository != "" {
 		projectKey = repositoryProjectKey(repository)
-		handoff = filepath.Join(stateRoot(), "projects", projectKey, "telemetry", "purser-handoff.md")
+		handoff = sessionHandoffPath(stateRoot(), projectKey, session)
 		contentBytes, _ = os.ReadFile(handoff)
 	}
 	content := strings.ReplaceAll(strings.ReplaceAll(string(contentBytes), "\r\n", "\n"), "\r", "\n")
-	language := projectUserLanguage(stateRoot(), string(content))
-	session, _ := event["session_id"].(string)
+	language := projectUserLanguage(stateRoot(), string(content), handoff)
 	source, _ := event["source"].(string)
 	validSession := session != ""
 	var state map[string]any
 	updateContext := sessionUpdateContext(session, repository, language, nil)
 	statePath := ""
 	if handoff != "" {
-		statePath = filepath.Join(filepath.Dir(handoff), "compaction_advisor.json")
+		statePath = filepath.Join(stateRoot(), "projects", projectKey, "telemetry", "compaction_advisor.json")
 	}
 	if validSession && statePath != "" {
 		state = readAdvisorState(statePath, session)
@@ -186,6 +186,49 @@ func SessionStart(event map[string]any) []byte {
 		}
 	}
 	return []byte(output)
+}
+
+var handoffSessionChars = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+
+func sessionHandoffPath(root, project, session string) string {
+	telemetry := filepath.Join(root, "projects", project, "telemetry")
+	if session == "" {
+		return filepath.Join(telemetry, "purser-handoff.md")
+	}
+	identity := session
+	if runtime.GOOS == "windows" {
+		identity = strings.ToLower(identity)
+	}
+	safe := strings.Trim(handoffSessionChars.ReplaceAllString(identity, "_"), "_")
+	if safe == "" {
+		safe = "session"
+	}
+	if len(safe) > 80 {
+		safe = safe[:80]
+	}
+	hash := sha256.Sum256([]byte(identity))
+	directory := filepath.Join(telemetry, "handoffs")
+	path := filepath.Join(directory, safe+"-"+hex.EncodeToString(hash[:6])+".md")
+	if os.MkdirAll(directory, 0700) == nil {
+		pruneSessionHandoffs(directory, time.Now())
+	}
+	return path
+}
+
+func pruneSessionHandoffs(directory string, now time.Time) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".md" {
+			continue
+		}
+		path := filepath.Join(directory, entry.Name())
+		if info, err := entry.Info(); err == nil && now.Sub(info.ModTime()) >= handoffMaxAge {
+			_ = os.Remove(path)
+		}
+	}
 }
 
 func freshDesktopSession(event map[string]any) bool {
@@ -782,8 +825,31 @@ func usableUserLanguage(language string) bool {
 	return true
 }
 
-func projectUserLanguage(root, content string) string {
-	if language := HandoffUserLanguage(content); language != "" {
+func projectUserLanguage(root, content, handoff string) string {
+	language := HandoffUserLanguage(content)
+	if _, err := os.Stat(handoff); handoff != "" && errors.Is(err, os.ErrNotExist) && filepath.Base(handoff) != "purser-handoff.md" {
+		directory := filepath.Dir(handoff)
+		legacy, _ := os.ReadFile(filepath.Join(filepath.Dir(directory), "purser-handoff.md"))
+		language = HandoffUserLanguage(string(legacy))
+		if language == "" {
+			entries, _ := os.ReadDir(directory)
+			var newest time.Time
+			for _, entry := range entries {
+				if entry.IsDir() || filepath.Ext(entry.Name()) != ".md" {
+					continue
+				}
+				info, err := entry.Info()
+				if err != nil || !info.ModTime().After(newest) {
+					continue
+				}
+				data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
+				if candidate := HandoffUserLanguage(string(data)); err == nil && candidate != "" {
+					language, newest = candidate, info.ModTime()
+				}
+			}
+		}
+	}
+	if language != "" {
 		RecordUserLanguage(root, language)
 		return language
 	}
