@@ -7,9 +7,9 @@ function stub(on: On, outcome: { exitCode?: number; stdout?: string }, calls: un
   on('session.id', () => ({ value: 'edit-session' }))
   on('session.cwd', () => ({ value: 'C:/repo' }))
   on('process.run', (_$, e) => {
-    expect(e.init.timeoutMs).toBe(2500)
-    calls.push(JSON.parse(e.init.stdin))
-    return { value: { exitCode: outcome.exitCode ?? 0, stdout: outcome.stdout ?? '', stderr: '' } }
+    expect(e.init!.timeoutMs).toBe(2500)
+    calls.push(JSON.parse(e.init!.stdin!))
+    return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: outcome.exitCode ?? 0, stdout: outcome.stdout ?? '', stderr: '' } }
   })
   on('ui.log', (_$, e) => { logs.push(e.text); return { value: undefined } })
   on('tool.call', (_$, e) => ({ result: JSON.stringify(e) }))
@@ -57,11 +57,11 @@ test('shell guard prefilters case-insensitive cmdlets and adjacent redirects', a
 
 // The engine owns agentId, so the kit cannot set it; call the registered handler directly.
 test('shell guard exempts subagents before Go', async () => {
-  let handler
-  register((event, fn) => { if (event === 'classic.PreToolUse') handler = fn })
+  let handler: ($: typeof engine, e: typeof event, next: (e: typeof event) => Promise<typeof event>) => Promise<unknown>
+  register(((event: string, fn: typeof handler) => { if (event === 'classic.PreToolUse') handler = fn; return { catch: () => undefined } }) as unknown as On)
   const runs: unknown[] = [], event = { tool: 'PowerShell', command: 'Set-Content -Path source.go -Value x', agentId: 'agent-1' }
-  const $ = { process: { run: async (argv) => { runs.push(argv); return { exitCode: 1, stdout: '', stderr: '' } } } }
-  expect(await handler($, event, async (e) => e)).toBe(event)
+  const engine = { process: { run: async (argv: readonly string[]) => { runs.push(argv); return { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 1, stdout: '', stderr: '' } } } }
+  expect(await handler!(engine, event, async (e) => e)).toBe(event)
   expect(runs).toEqual([])
 })
 
@@ -79,7 +79,7 @@ test('edit guard fails open and reports only once per session', async ($, on) =>
 test('edit guard exempts worker processes before invoking Go', async ($, on) => {
   const calls: unknown[] = []
   stub(on, { exitCode: 1 }, calls, [], '1')
-  await $.tool.call({ tool: 'MultiEdit', file_path: 'source.go', edits: [] })
+  await $.tool.call({ tool: 'MultiEdit', file_path: 'source.go', edits: [] } as unknown as Parameters<typeof $.tool.call>[0])
   expect(calls).toEqual([])
 })
 

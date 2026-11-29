@@ -203,14 +203,14 @@ export function registerAutoCompact(on: On) {
     const context = pendingWake
     pendingWake = undefined
     return next({ ...e, context: [...(e.context ?? []), context] })
-  })
+  }).catch(($, e, next) => next(e))
   on('session.compact', async ($, e, next) => {
     if (e.agentId) return next(e)
     dropIdleTimer($, 'compaction')
     const result = await next(e)
     if (e.trigger !== 'precompute' && result && 'tokensAfter' in result) compactedTokens = result.tokensAfter
     return result
-  })
+  }).catch(($, e, next) => next(e))
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
     if (e.agentId) return result

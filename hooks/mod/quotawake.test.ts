@@ -12,9 +12,9 @@ function engine(on: On, wakes: Record<string, unknown>[]) {
   on('session.cwd', () => ({ value: '/repo' }))
   on('turn.complete', async () => ({ text: 'ok' }))
   on('process.run', (_$, e) => {
-    if (e.argv[1] !== 'quota-wake') return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    if (e.argv[1] !== 'quota-wake') return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '', stderr: '' } }
     const wake = wakes[Math.min(reads++, wakes.length - 1)]
-    return { value: { exitCode: 0, stdout: JSON.stringify(wake), stderr: '' } }
+    return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: JSON.stringify(wake), stderr: '' } }
   })
   on('prompt.submit', (_$, e) => {
     submitted.push({ text: e.text, context: e.context })
@@ -64,15 +64,16 @@ test('resolves and caches the helper binary for launchd and arm64 hosts', async 
     { root: '/linux-arm', env: { OS: 'Linux', OSTYPE: 'linux-gnu', HOSTTYPE: 'aarch64' }, binary: 'purser-hook-linux-arm64' },
     { root: 'C:/windows', env: { OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: 'AMD64' }, binary: 'purser-hook-windows-amd64.exe' },
   ]) {
-    const calls: string[][] = []
+    const calls: (readonly string[])[] = []
+    const env: Readonly<Record<string, string | undefined>> = item.env
     const api = {
       plugin: { root: '/plugin' },
-      env: { get: async (name: string) => item.env[name] },
-      process: { run: async (argv: string[]) => {
+      env: { get: async (name: string) => env[name] },
+      process: { run: async (argv: readonly string[]) => {
         calls.push(argv)
         return argv[0] === 'uname'
-          ? { exitCode: 0, stdout: item.uname ?? '', stderr: '' }
-          : { exitCode: 0, stdout: '{"pending":false}', stderr: '' }
+          ? { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: item.uname ?? '', stderr: '' }
+          : { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '{"pending":false}', stderr: '' }
       } },
     }
     expect(await readWake(api, item.root)).toEqual({ pending: false })

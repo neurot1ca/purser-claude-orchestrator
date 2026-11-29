@@ -13,6 +13,7 @@ import { cancelClaudeWake, registerClaudeWake, registerQuotaWake } from './mod/q
 const reported = new Set<string>()
 const lifecycleReported = new Set<string>()
 let binaryPath: Promise<string> | undefined
+let readyBinary: string | undefined
 
 async function detectBinary($: EngineInterface): Promise<string> {
   const os = await $.env.get('OS')
@@ -59,7 +60,8 @@ async function lifecycle(
       binaryPath = undefined
       throw error
     })
-    const result = await $.process.run([await binaryPath], {
+    readyBinary = await binaryPath
+    const result = await $.process.run([readyBinary], {
       cwd: e.cwd,
       stdin: JSON.stringify(e),
       timeoutMs: 60000,
@@ -102,15 +104,13 @@ export function register(on: On) {
   registerClaudeWake(on)
 
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
+    // Read telemetry must stay within the handler's host lifetime.
+    const binary = readyBinary
+    if (!binary) return next(e)
     let sessionId = ''
     try {
       const [currentSession, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
       sessionId = currentSession
-      binaryPath ??= detectBinary($).catch(error => {
-        binaryPath = undefined
-        throw error
-      })
-      const binary = await binaryPath
       const event = buildReadEvent(e, sessionId, cwd)
       const result = await $.process.run([binary], {
         cwd,
@@ -127,22 +127,22 @@ export function register(on: On) {
       }
     }
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
 
   on('classic.UserPromptSubmit', async ($, e, next) => {
     const prior = await next(e)
     return lifecycle($, e, () => prior, 'UserPromptSubmit').catch(() => prior)
-  })
+  }).catch(($, e, next) => next(e))
   on('classic.SessionStart', async ($, e, next) => {
     const prior = await next(e)
     return lifecycle($, e, () => prior, 'SessionStart').catch(() => prior)
-  })
+  }).catch(($, e, next) => next(e))
   on('classic.PreCompact', async ($, e, next) => {
     const prior = await next(e)
     return lifecycle($, e, () => prior, 'PreCompact').catch(() => prior)
-  })
+  }).catch(($, e, next) => next(e))
   on('classic.Stop', async ($, e, next) => {
     const prior = await next(e)
     return lifecycle($, e, () => prior, 'Stop').catch(() => prior)
-  })
+  }).catch(($, e, next) => next(e))
 }

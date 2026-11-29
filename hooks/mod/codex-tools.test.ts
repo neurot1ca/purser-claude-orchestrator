@@ -6,7 +6,7 @@ test('exports the six Codex tool schemas byte-for-byte from the wire oracle', ()
   expect(CODEX_TOOL_SCHEMAS.map(schema => schema.name)).toEqual([
     'codex', 'codex-reply', 'codex_start', 'codex_result', 'codex_cancel', 'codex_apply',
   ])
-  for (const fixture of CODEX_EXEC_WIRE_FIXTURES.filter(item => item.input.function === 'schema')) {
+  for (const fixture of CODEX_EXEC_WIRE_FIXTURES.filter((item): item is Extract<(typeof CODEX_EXEC_WIRE_FIXTURES)[number], { input: { function: 'schema' } }> => item.input.function === 'schema')) {
     const schema = CODEX_TOOL_SCHEMAS.find(item => item.name === fixture.input.tool)
     expect(schema).toBeDefined()
     if (!schema) throw new Error(`missing schema for ${fixture.input.tool}`)
@@ -17,10 +17,10 @@ test('exports the six Codex tool schemas byte-for-byte from the wire oracle', ()
 })
 
 test('renders every sync tool result with Python MCP envelope fields and exact text', () => {
-  for (const fixture of CODEX_EXEC_WIRE_FIXTURES.filter(item => item.input.function === '_tool_result')) {
+  for (const fixture of CODEX_EXEC_WIRE_FIXTURES.filter((item): item is Extract<(typeof CODEX_EXEC_WIRE_FIXTURES)[number], { input: { function: '_tool_result' } }> => item.input.function === '_tool_result')) {
     const rendered = renderCodexToolResult(fixture.input)
     expect(rendered.content[0].text).toBe(fixture.expected_text)
-    const failed = fixture.input.error !== undefined
+    const failed = 'error' in fixture.input && fixture.input.error !== undefined
     expect(rendered.isError).toBe(failed)
     if (failed) expect('structuredContent' in rendered).toBe(false)
     else expect(rendered.structuredContent).toEqual(JSON.parse(fixture.expected_text))
@@ -28,7 +28,7 @@ test('renders every sync tool result with Python MCP envelope fields and exact t
 })
 
 test('renders every durable job result with Python MCP envelope fields and exact text', () => {
-  for (const fixture of CODEX_EXEC_WIRE_FIXTURES.filter(item => item.input.function === '_job_result')) {
+  for (const fixture of CODEX_EXEC_WIRE_FIXTURES.filter((item): item is Extract<(typeof CODEX_EXEC_WIRE_FIXTURES)[number], { input: { function: '_job_result' } }> => item.input.function === '_job_result')) {
     const rendered = renderCodexJobResult(fixture.input.value)
     expect(rendered.content[0].text).toBe(fixture.expected_text)
     expect(rendered.structuredContent).toEqual(fixture.input.value)

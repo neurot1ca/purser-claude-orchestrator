@@ -1,10 +1,16 @@
 import type { EngineInterface } from 'claude-code'
 import { platformBinary } from './read.js'
 
+export type ProjectKeyHost = {
+  env: Pick<EngineInterface['env'], 'get'>
+  process: Pick<EngineInterface['process'], 'run'>
+  plugin: Pick<EngineInterface['plugin'], 'root'>
+}
+
 const keys = new Map<string, Promise<string | undefined>>()
 const binaryPaths = new Map<string, Promise<string>>()
 
-async function helper($: EngineInterface): Promise<string> {
+async function helper($: ProjectKeyHost): Promise<string> {
   const [os, ostype, arch, hosttype] = await Promise.all([
     $.env.get('OS'), $.env.get('OSTYPE'), $.env.get('PROCESSOR_ARCHITECTURE'), $.env.get('HOSTTYPE'),
   ])
@@ -29,7 +35,7 @@ async function helper($: EngineInterface): Promise<string> {
   return binaryPath
 }
 
-export async function projectKeyForCwd($: EngineInterface, cwd: string): Promise<string | undefined> {
+export async function projectKeyForCwd($: ProjectKeyHost, cwd: string): Promise<string | undefined> {
   let key = keys.get(cwd)
   if (!key) {
     key = (async () => {

@@ -80,9 +80,9 @@ test('manual PreCompact without a transcript path forwards the live session', as
   on('env.get', (_$, e) => ({ value: e.name === 'OS' ? 'Windows_NT' : e.name === 'PROCESSOR_ARCHITECTURE' ? 'AMD64' : undefined }))
   on('session.messages', (_$, e) => {
     expect(e.as).toBe('api')
-    return { value: [{ role: 'user', content: 'current user' }, { role: 'assistant', content: 'current assistant' }] }
+    return { value: [{ role: 'user', content: 'current user' }, { role: 'assistant', content: 'current assistant' }] as unknown as Awaited<ReturnType<EngineInterface['session']['messages']>> }
   })
-  on('session.usage', () => ({ value: { context: { tokens: 123456 } } }))
+  on('session.usage', () => ({ value: { context: { tokens: 123456 } } as Awaited<ReturnType<EngineInterface['session']['usage']>> }))
   on('process.run', (_$, e) => {
     expect(e.init!.cwd).toBe('/repo')
     sent.push(JSON.parse(e.init!.stdin!))
@@ -130,9 +130,14 @@ test('SessionStart systemMessage is toasted without entering additionalContext',
 
 test('throwing Purser lifecycle preserves prior results and next errors', async () => {
   type Result = ResultOf['classic.Stop']
-  type Hook = ($: EngineInterface, e: { session_id: string; cwd: string }, next: () => Promise<Result>) => Promise<Result>
+  type Hook = ($: EngineInterface, e: { session_id: string; cwd: string; tool?: string }, next: () => Promise<Result>) => Promise<Result>
   const hooks = new Map<string, Hook>()
-  register(((event: string, handler: Hook) => { hooks.set(event, handler) }) as unknown as On)
+  const fallbacks: Hook[] = []
+  let preFallback: Hook | undefined
+  register(((event: string, ...args: unknown[]) => {
+    hooks.set(event, args.at(-1) as Hook)
+    return { catch: (fallback: Hook) => { fallbacks.push(fallback); if (event === 'classic.PreToolUse') preFallback = fallback } }
+  }) as unknown as On)
   const engine = {
     ui: { invalidate: () => { throw new Error('Purser failed') } },
     env: { get: async (name: string) => name === 'OS' ? 'Windows_NT' : 'AMD64' },
@@ -140,6 +145,12 @@ test('throwing Purser lifecycle preserves prior results and next errors', async 
   } as unknown as EngineInterface
   const prior = { block: 'prior block', additionalContext: ['prior context'] }
   const upstream = new Error('next failed')
+  expect(fallbacks.length).toBe(16)
+  for (const fallback of fallbacks) {
+    expect(await fallback(engine, { session_id: 'fallback', cwd: '/repo' }, async () => prior)).toBe(prior)
+    await expect(fallback(engine, { session_id: 'fallback', cwd: '/repo' }, async () => { throw upstream })).rejects.toBe(upstream)
+  }
+  expect(await preFallback!(engine, { session_id: 'handoff', cwd: '/repo', tool: 'mcp__codex-main__codex_start' }, async () => { throw new Error('handoff must stay closed') })).toMatchObject({ deny: expect.stringContaining('MCP handoff publication failed') })
   for (const event of ['UserPromptSubmit', 'SessionStart', 'PreCompact', 'Stop']) {
     const hook = hooks.get(`classic.${event}`)!
     expect(await hook(engine, { session_id: 'throwing', cwd: '/repo' }, async () => prior)).toBe(prior)

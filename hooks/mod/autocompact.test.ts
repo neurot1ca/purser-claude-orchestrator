@@ -1,4 +1,4 @@
-import type { On } from 'claude-code'
+import type { On, EngineInterface } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import { compactNotice, DEFAULT_THRESHOLD, needsCompactPrompt, registerAutoCompact, resetAutoCompactForTests, RESUME_PROMPT, thresholdFrom, turnIsRunning, WAKE_MARKER, wakeContext } from './autocompact.js'
 
@@ -132,10 +132,11 @@ test('subagent compact leaves the main idle timer armed', async ($, on) => {
   await $.turn.complete(TURN)
   expect([...files.values()].join('\n')).toContain('idle timer armed at 130000 tokens')
 
-  let compactHandler
-  registerAutoCompact((event, handler) => {
+  let compactHandler: ($: object, e: Record<string, unknown>, next: (e: Record<string, unknown>) => Promise<Record<string, unknown>>) => Promise<unknown>
+  registerAutoCompact(((event: string, handler: typeof compactHandler) => {
     if (event === 'session.compact') compactHandler = handler
-  })
+    return { catch: () => undefined }
+  }) as unknown as On)
   await compactHandler!({}, { agentId: 'agent-child', trigger: 'manual' }, async (event) => event)
   await clock.advance(271_000)
   expect(calls.compacts).toBe(1)
@@ -254,7 +255,7 @@ test('infers a one hour cache TTL from cache usage after a long idle gap', async
 
 test('SDK idle compaction runs /compact without submitting a wake prompt', async ($, on) => {
   const { calls, clock, submits } = engine(on, 130_000, {}, 1, undefined, false, 'headless SDK session')
-  on('command.run', async () => ({ value: undefined }))
+  on('command.run', async () => ({ value: undefined } as Awaited<ReturnType<EngineInterface['command']['run']>>))
   await $.turn.complete(TURN)
   await clock.advance(271_000)
   await Promise.resolve()

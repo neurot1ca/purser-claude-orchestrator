@@ -65,12 +65,12 @@ jobs:
           node-version: '22'
 
       - name: Install Claude Code CLI
-        run: npm install --global @anthropic-ai/claude-code@2.1.300
+        run: npm install --global @anthropic-ai/claude-code@2.1.328
         shell: bash
 
       - name: Validate Claude plugin
         if: matrix.os != 'windows-latest' || matrix.shard == 1
-        run: claude plugin validate .
+        run: claude plugin validate . --strict
         shell: bash
 
       - name: Test Claude plugin

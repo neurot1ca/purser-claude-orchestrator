@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { buildReadEvent, platformBinary } from './read.js'
 
-const read = { tool: 'Read', file_path: 'notes.md', tool_use_id: 'tool-1' }
+const read = { tool: 'Read', file_path: 'notes.md', tool_use_id: 'tool-1' } as const
 
 test('Read helper builds the settings-hook event and platform binary name', () => {
   expect(platformBinary('windows', 'amd64')).toBe('purser-hook-windows-amd64.exe')
@@ -18,17 +18,20 @@ test('Read passes through when Go succeeds', async ($, on) => {
   let timeoutMs = 0
   let called: () => void = () => {}
   const invoked = new Promise<void>(resolve => { called = resolve })
+  on('classic.SessionStart', () => ({}))
   on('session.id', () => ({ value: 'session-1' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('env.get', (_$, e) => ({ value: e.name === 'OS' ? 'Windows_NT' : e.name === 'PROCESSOR_ARCHITECTURE' ? 'AMD64' : undefined }))
   on('process.run', (_$, e) => {
+    if (JSON.parse(e.init!.stdin!).hook_event_name === 'SessionStart') return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '', stderr: '' } }
     argv = e.argv
-    stdin = e.init.stdin
-    timeoutMs = e.init.timeoutMs
+    stdin = e.init!.stdin!
+    timeoutMs = e.init!.timeoutMs!
     called()
-    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '', stderr: '' } }
   })
   on('tool.call', () => ({ result: 'Read result' }))
+  await $.classic.SessionStart({ session_id: 'session-1', cwd: '/repo', source: 'startup' })
   const result = await $.tool.call(read)
   await invoked
   expect(result.result).toBe('Read result')
@@ -37,27 +40,32 @@ test('Read passes through when Go succeeds', async ($, on) => {
   expect(JSON.parse(stdin).hook_event_name).toBe('PreToolUse')
 })
 
-test('Go completes before the Read handler runs', async ($, on) => {
+test('Read awaits resolved-binary telemetry and returns unchanged', async ($, on) => {
   let completeGo: () => void = () => {}
   let goStarted: () => void = () => {}
   const started = new Promise<void>(resolve => { goStarted = resolve })
   let goCompleted = false
   let readStarted = false
+  on('classic.SessionStart', () => ({}))
   on('session.id', () => ({ value: 'session-1' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('env.get', (_$, e) => ({ value: e.name === 'OS' ? 'Windows_NT' : e.name === 'PROCESSOR_ARCHITECTURE' ? 'AMD64' : undefined }))
-  on('process.run', () => new Promise(resolve => {
-    completeGo = () => {
-      goCompleted = true
-      resolve({ value: { exitCode: 0, stdout: '', stderr: '' } })
-    }
-    goStarted()
-  }))
+  on('process.run', (_$, e) => {
+    if (JSON.parse(e.init!.stdin!).hook_event_name === 'SessionStart') return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '', stderr: '' } }
+    return new Promise(resolve => {
+      completeGo = () => {
+        goCompleted = true
+        resolve({ value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '', stderr: '' } })
+      }
+      goStarted()
+    })
+  })
   on('tool.call', () => {
     readStarted = true
     expect(goCompleted).toBe(true)
     return { result: 'Read result' }
   })
+  await $.classic.SessionStart({ session_id: 'session-1', cwd: '/repo', source: 'startup' })
   const call = $.tool.call(read)
   await started
   expect(readStarted).toBe(false)
@@ -75,15 +83,18 @@ test('Go failure is logged and Read passes through', async ($, on) => {
   const ranTwice = new Promise<void>(resolve => { secondRun = resolve })
   let logged: () => void = () => {}
   const reported = new Promise<void>(resolve => { logged = resolve })
+  on('classic.SessionStart', () => ({}))
   on('session.id', () => ({ value: 'session-1' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('env.get', (_$, e) => { envReads++; return { value: e.name === 'OS' ? 'Windows_NT' : e.name === 'PROCESSOR_ARCHITECTURE' ? 'AMD64' : undefined } })
-  on('process.run', () => {
+  on('process.run', (_$, e) => {
+    if (JSON.parse(e.init!.stdin!).hook_event_name === 'SessionStart') return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '', stderr: '' } }
     if (++runs === 2) secondRun()
-    return { value: { exitCode: 1, stdout: '', stderr: 'failure' } }
+    return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 1, stdout: '', stderr: 'failure' } }
   })
   on('ui.log', (_$, e) => { logs.push(e.text); logged(); return { value: undefined } })
   on('tool.call', () => ({ result: 'Read result' }))
+  await $.classic.SessionStart({ session_id: 'session-1', cwd: '/repo', source: 'startup' })
   const result = await $.tool.call(read)
   await reported
   await $.tool.call(read)
@@ -96,22 +107,26 @@ test('Go failure is logged and Read passes through', async ($, on) => {
 test('process timeout is swallowed and Read passes through', async ($, on) => {
   let logged: () => void = () => {}
   const reported = new Promise<void>(resolve => { logged = resolve })
+  on('classic.SessionStart', () => ({}))
   on('session.id', () => ({ value: 'session-1' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('env.get', (_$, e) => ({ value: e.name === 'OS' ? 'Windows_NT' : e.name === 'PROCESSOR_ARCHITECTURE' ? 'AMD64' : undefined }))
-  on('process.run', () => ({ deny: 'timed out' }))
+  on('process.run', (_$, e) => JSON.parse(e.init!.stdin!).hook_event_name === 'SessionStart'
+    ? { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '', stderr: '' } }
+    : { deny: 'timed out' })
   on('ui.log', () => { logged(); return { value: undefined } })
   on('tool.call', () => ({ result: 'Read result' }))
+  await $.classic.SessionStart({ session_id: 'session-1', cwd: '/repo', source: 'startup' })
   const result = await $.tool.call(read)
   await reported
   expect(result.result).toBe('Read result')
 })
 
-test('non-Read tools do not start Go', async ($, on) => {
+test('Read with an unresolved binary and non-Read tools skip Go', async ($, on) => {
   let processCalls = 0
-  on('process.run', () => { processCalls++; return { value: { exitCode: 0, stdout: '', stderr: '' } } })
-  on('tool.call', () => ({ result: 'Bash result' }))
-  const result = await $.tool.call({ tool: 'Bash', command: 'echo ok' })
-  expect(result.result).toBe('Bash result')
+  on('process.run', () => { processCalls++; return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '', stderr: '' } } })
+  on('tool.call', () => ({ result: 'tool result' }))
+  expect((await $.tool.call(read)).result).toBe('tool result')
+  expect((await $.tool.call({ tool: 'Bash', command: 'echo ok' })).result).toBe('tool result')
   expect(processCalls).toBe(0)
 })

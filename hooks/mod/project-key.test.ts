@@ -13,15 +13,15 @@ test('uses Go canonical project keys and caches them per cwd across platform ali
     { cwd: '/home/project', os: 'Linux', ostype: 'linux-gnu', hosttype: 'aarch64', root: '/home/project', key: '3333333333333333', binary: 'purser-hook-linux-arm64' },
   ]
   for (const item of cases) {
-    const calls: string[][] = []
+    const calls: (readonly string[])[] = []
     const api = {
       plugin: { root: '/plugin' },
       env: { get: async (name: string) => ({ OS: item.os, OSTYPE: item.ostype, PROCESSOR_ARCHITECTURE: item.arch, HOSTTYPE: item.hosttype }[name]) },
-      process: { run: async (argv: string[]) => {
+      process: { run: async (argv: readonly string[]) => {
         calls.push(argv)
-        if (argv[0] === 'git') return { exitCode: 0, stdout: `${item.root}\n`, stderr: '' }
-        if (argv[0] === 'uname') return { exitCode: 0, stdout: item.uname ?? '', stderr: '' }
-        return { exitCode: 0, stdout: `${item.key}\n`, stderr: '' }
+        if (argv[0] === 'git') return { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: `${item.root}\n`, stderr: '' }
+        if (argv[0] === 'uname') return { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: item.uname ?? '', stderr: '' }
+        return { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: `${item.key}\n`, stderr: '' }
       } },
     }
     expect(await projectKeyForCwd(api, item.cwd)).toBe(item.key)

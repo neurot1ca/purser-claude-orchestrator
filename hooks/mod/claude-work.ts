@@ -43,7 +43,7 @@ async function forwardClaudeWork<E extends { session_id: string; cwd: string; ho
 }
 
 export function registerClaudeWork(on: On) {
-  on('classic.SubagentStart', forwardClaudeWork)
-  on('classic.SubagentStop', forwardClaudeWork)
-  on('classic.SessionEnd', forwardClaudeWork)
+  on('classic.SubagentStart', forwardClaudeWork).catch(($, e, next) => next(e))
+  on('classic.SubagentStop', forwardClaudeWork).catch(($, e, next) => next(e))
+  on('classic.SessionEnd', forwardClaudeWork).catch(($, e, next) => next(e))
 }

@@ -1,4 +1,5 @@
 import type { EngineInterface, On } from 'claude-code'
+import type { ProjectKeyHost } from './project-key.js'
 import { platformBinary } from './read.js'
 import { claudeRateLimitResetAt } from './usage.js'
 
@@ -19,7 +20,7 @@ type Wake = { pending: boolean; reset_at?: string; task_id?: string }
 // $ cannot cross a module import, so the helper path is resolved here.
 const binaryPaths = new Map<string, Promise<string>>()
 
-async function helper($: EngineInterface): Promise<string> {
+async function helper($: ProjectKeyHost): Promise<string> {
   const [os, ostype, arch, hosttype] = await Promise.all([
     $.env.get('OS'), $.env.get('OSTYPE'), $.env.get('PROCESSOR_ARCHITECTURE'), $.env.get('HOSTTYPE'),
   ])
@@ -44,7 +45,7 @@ async function helper($: EngineInterface): Promise<string> {
   return binaryPath
 }
 
-export async function readWake($: EngineInterface, cwd: string): Promise<Wake | undefined> {
+export async function readWake($: ProjectKeyHost, cwd: string): Promise<Wake | undefined> {
   const result = await $.process.run([await helper($), 'quota-wake', '--cwd', cwd], { cwd, timeoutMs: 10_000 })
   if (result.exitCode !== 0) return undefined
   try { return JSON.parse(result.stdout) as Wake } catch { return undefined }
@@ -83,7 +84,7 @@ export function registerQuotaWake(on: On) {
     const context = quotaWakeContext(pendingTask)
     pendingTask = null
     return next({ ...e, context: [...(e.context ?? []), context] })
-  })
+  }).catch(($, e, next) => next(e))
   on('turn.complete', { isAborted: false }, async ($, e, next) => {
     const result = await next(e)
     if (!e.agentId) {
@@ -114,12 +115,12 @@ export function registerClaudeWake(on: On) {
       return next({ ...e, context: [...(e.context ?? []), claudeWakeContext()] })
     }
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
   // Registered here because older Claude Code rejects $ passed across an import.
   on('classic.StopFailure', async ($, e, next) => {
     await scheduleClaudeWake($, e.error)
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
 }
 
 async function scheduleClaudeWake($: EngineInterface, error: string) {
