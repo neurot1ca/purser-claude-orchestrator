@@ -222,6 +222,70 @@ func TestSafeExtractRejectsUnsafeMembersAndChecksExecutable(t *testing.T) {
 	}
 }
 
+func TestSafeExtractBoundsMemberSize(t *testing.T) {
+	oldLimit := maxExtractMemberSize
+	maxExtractMemberSize = 8
+	t.Cleanup(func() { maxExtractMemberSize = oldLimit })
+	root := t.TempDir()
+	archive := filepath.Join(root, "large.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := zip.NewWriter(f)
+	for _, member := range []struct {
+		name string
+		mode os.FileMode
+		data string
+	}{
+		{"bin/purser-hook-linux-amd64", 0700, "binary"}, {"large", 0644, "123456789"},
+	} {
+		h := &zip.FileHeader{Name: member.name}
+		h.SetMode(member.mode)
+		w, err := z.CreateHeader(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(member.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if _, err = SafeExtract(archive, filepath.Join(root, "out"), "purser-hook-linux-amd64"); err == nil || !strings.Contains(err.Error(), "byte limit") {
+		t.Fatalf("oversized archive member accepted: %v", err)
+	}
+}
+
+func TestStageCommitRejectsSymlinkMembers(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "Release Test"}, {"config", "user.email", "release@example.test"}} {
+		cmd := testutil.Hide(exec.Command("git", append([]string{"-C", root}, args...)...))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	blob := testutil.Hide(exec.Command("git", "-C", root, "hash-object", "-w", "--stdin"))
+	blob.Stdin = strings.NewReader("../outside")
+	data, err := blob.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := testutil.Hide(exec.Command("git", "-C", root, "update-index", "--add", "--cacheinfo", "120000,"+strings.TrimSpace(string(data))+",link"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git update-index: %v: %s", err, out)
+	}
+	cmd = testutil.Hide(exec.Command("git", "-C", root, "-c", "user.name=Release Test", "-c", "user.email=release@example.test", "commit", "-qm", "symlink"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v: %s", err, out)
+	}
+	if err := stageCommit(root, "HEAD", filepath.Join(t.TempDir(), "stage")); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("git archive symlink accepted: %v", err)
+	}
+}
+
 func TestFailedExportPreservesMarketplaceTree(t *testing.T) {
 	root := t.TempDir()
 	runGit := func(args ...string) {
@@ -417,6 +481,9 @@ func TestArchiveContainsSixTargetsWithDigestsAndUnixModes(t *testing.T) {
 	if err := verifyArchivedBinaries(archive, digests); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := SafeExtract(archive, filepath.Join(t.TempDir(), "windows-extract"), "purser-hook-windows-amd64.exe"); err != nil {
+		t.Fatalf("Windows binary failed the archive extraction check: %v", err)
+	}
 	r, err := zip.OpenReader(archive)
 	if err != nil {
 		t.Fatal(err)
@@ -446,8 +513,8 @@ func TestArchiveContainsSixTargetsWithDigestsAndUnixModes(t *testing.T) {
 		if e != nil || digest(data) != want {
 			t.Errorf("archive digest mismatch for %s: %v", name, e)
 		}
-		if !strings.Contains(name, "windows") && f.Mode().Perm()&0111 == 0 {
-			t.Errorf("Unix execute bit missing for %s", name)
+		if f.Mode().Perm()&0111 == 0 {
+			t.Errorf("execute bit missing for %s", name)
 		}
 	}
 	if err := verifyArchivedBinaries(archive, map[string]string{"bin/purser-hook-linux-amd64": strings.Repeat("0", 64)}); err == nil || !strings.Contains(err.Error(), "digest mismatch") {

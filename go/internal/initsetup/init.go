@@ -2010,7 +2010,10 @@ func enableConcise(out, errOut io.Writer) int {
 		return printError(errOut, e)
 	}
 	path := filepath.Join(contextio.ClaudeConfigDirFor(home), "settings.json")
-	old, _ := os.ReadFile(path)
+	old, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return printError(errOut, err)
+	}
 	data := map[string]any{}
 	if len(old) > 0 {
 		if json.Unmarshal(old, &data) != nil {
@@ -2021,7 +2024,10 @@ func enableConcise(out, errOut io.Writer) int {
 		}
 	}
 	data["outputStyle"] = "Concise"
-	now, _ := os.ReadFile(path)
+	now, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return printError(errOut, err)
+	}
 	if !bytes.Equal(old, now) {
 		return printError(errOut, errors.New("Claude settings changed during the update; try again"))
 	}

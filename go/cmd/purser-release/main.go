@@ -4,6 +4,7 @@ import "purser-hook/internal/proc"
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -147,13 +148,30 @@ func run(args []string) error {
 }
 
 func runPluginUpdates(root, claude string) error {
+	var plugin struct {
+		Version string `json:"version"`
+	}
+	data, err := os.ReadFile(filepath.Join(root, ".claude-plugin", "plugin.json"))
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(data, &plugin); err != nil || plugin.Version == "" {
+		return fmt.Errorf("cannot read expected plugin version")
+	}
 	for i, args := range [][]string{{"plugin", "marketplace", "update", "purser-local"}, {"plugin", "update", "purser@purser-local"}} {
-		cmd := proc.Hide(exec.Command(claude, args...))
+		ctx, cancel := context.WithTimeout(context.Background(), pluginUpdateTimeout)
+		cmd := proc.Hide(exec.CommandContext(ctx, claude, args...))
 		cmd.Dir = root
 		cmd.Stdout = outputWriter{os.Stdout}
 		cmd.Stderr = outputWriter{os.Stderr}
 		cmd.WaitDelay = 10 * time.Second
-		if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		err := cmd.Run()
+		ctxErr := ctx.Err()
+		cancel()
+		if ctxErr != nil {
+			return fmt.Errorf("%s: %w", strings.Join(args, " "), ctxErr)
+		}
+		if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 			return fmt.Errorf("%s: %w", strings.Join(args, " "), err)
 		}
 		if i == 0 {
@@ -162,7 +180,32 @@ func runPluginUpdates(root, claude string) error {
 			fmt.Println("plugin update ok")
 		}
 	}
-	return nil
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	configDir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if configDir == "" {
+		configDir = filepath.Join(home, ".claude")
+	}
+	installed, err := os.ReadFile(filepath.Join(configDir, "plugins", "installed_plugins.json"))
+	if err != nil {
+		return fmt.Errorf("read installed plugins: %w", err)
+	}
+	var state struct {
+		Plugins map[string][]struct {
+			Version string `json:"version"`
+		} `json:"plugins"`
+	}
+	if err = json.Unmarshal(installed, &state); err != nil {
+		return fmt.Errorf("read installed plugins: %w", err)
+	}
+	for _, install := range state.Plugins["purser@purser-local"] {
+		if install.Version == plugin.Version {
+			return nil
+		}
+	}
+	return fmt.Errorf("installed purser@purser-local version does not match expected %s", plugin.Version)
 }
 
 type outputWriter struct{ io.Writer }
@@ -191,6 +234,7 @@ func expandPaths(args []string) ([]string, error) {
 var versionRE = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)$`)
 var headingRE = regexp.MustCompile(`(?m)^## (\d+\.\d+\.\d+) — (\d{4}-\d{2}-\d{2})\s*$`)
 var releaseSubjectRE = regexp.MustCompile(`^purser: release (\d+\.\d+\.\d+) \((.*)\)$`)
+var pluginUpdateTimeout = 2 * time.Minute
 
 func releaseVersion(root, requested, entry, title string, dry bool, target string, paths []string, message string) (string, error) {
 	head, err := proc.Hide(exec.Command("git", "-C", root, "rev-parse", "HEAD")).Output()
@@ -225,9 +269,14 @@ func releaseVersion(root, requested, entry, title string, dry bool, target strin
 		return "", err
 	}
 	changed := map[string]bool{}
-	for _, record := range bytes.Split(status, []byte{0}) {
+	records := bytes.Split(status, []byte{0})
+	for i := 0; i < len(records); i++ {
+		record := records[i]
 		if len(record) < 4 {
 			continue
+		}
+		if bytes.ContainsAny(record[:2], "RC") {
+			i++ // -z emits the original path in a separate NUL field.
 		}
 		name := strings.ReplaceAll(string(record[3:]), "\\", "/")
 		changed[name] = true
@@ -361,7 +410,7 @@ func releaseVersion(root, requested, entry, title string, dry bool, target strin
 		return "", nil
 	}
 	if len(validated) > 0 {
-		addArgs := append([]string{"-C", root, "--literal-pathspecs", "add", "-f", "--"}, validated...)
+		addArgs := append([]string{"-C", root, "--literal-pathspecs", "add", "--"}, validated...)
 		if out, err := proc.Hide(exec.Command("git", addArgs...)).CombinedOutput(); err != nil {
 			return "", fmt.Errorf("change commit git add failed: %s", strings.TrimSpace(string(out)))
 		}

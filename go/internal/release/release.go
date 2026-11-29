@@ -90,9 +90,10 @@ func MarketplacePath(root, value string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		value = filepath.Join(home, value[2:])
-		if value == filepath.Join(home, "") {
+		if value == "~" {
 			value = home
+		} else {
+			value = filepath.Join(home, value[2:])
 		}
 	}
 	p, err := filepath.Abs(value)
@@ -190,21 +191,7 @@ func stageCommit(root, commit, dest string) error {
 				return ce
 			}
 		case tar.TypeSymlink:
-			target := h.Linkname
-			if filepath.IsAbs(target) {
-				return fmt.Errorf("unsafe link in git archive: %s", h.Name)
-			}
-			resolved := filepath.Clean(filepath.Join(filepath.Dir(out), target))
-			rel, e := filepath.Rel(base, resolved)
-			if e != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return fmt.Errorf("unsafe link in git archive: %s", h.Name)
-			}
-			if e = os.MkdirAll(filepath.Dir(out), 0755); e != nil {
-				return e
-			}
-			if e = os.Symlink(target, out); e != nil {
-				return e
-			}
+			return fmt.Errorf("symlink in git archive is not supported: %s", h.Name)
 		case tar.TypeLink:
 			return fmt.Errorf("hard link in git archive is not supported: %s", h.Name)
 		default:
@@ -546,7 +533,7 @@ func writeArchive(root, archivePath string, binaryDigests map[string]string) err
 		if st, e := os.Stat(p); e == nil {
 			mode = st.Mode().Perm()
 		}
-		if _, ok := binaryDigests[name]; ok && !strings.Contains(name, "windows") {
+		if _, ok := binaryDigests[name]; ok {
 			mode = 0755
 		}
 		h := &zip.FileHeader{Name: name, Method: zip.Deflate}
@@ -595,8 +582,8 @@ func verifyArchivedBinaries(archivePath string, binaryDigests map[string]string)
 		if digest(content) != want {
 			return fmt.Errorf("release archive binary digest mismatch: %s", name)
 		}
-		if !strings.Contains(name, "windows") && f.Mode().Perm()&0111 == 0 {
-			return fmt.Errorf("release archive lost Unix execute bit: %s", name)
+		if f.Mode().Perm()&0111 == 0 {
+			return fmt.Errorf("release archive lost execute bit: %s", name)
 		}
 	}
 	return nil
@@ -707,10 +694,13 @@ func SafeExtract(archive, dest, selected string) (string, error) {
 		if e != nil {
 			return "", e
 		}
-		data, e := io.ReadAll(src)
+		data, e := io.ReadAll(io.LimitReader(src, maxExtractMemberSize+1))
 		_ = src.Close()
 		if e != nil {
 			return "", e
+		}
+		if int64(len(data)) > maxExtractMemberSize {
+			return "", fmt.Errorf("archive member exceeds %d byte limit: %s", maxExtractMemberSize, f.Name)
 		}
 		if e = os.WriteFile(out, data, f.Mode().Perm()); e != nil {
 			return "", e
@@ -718,6 +708,8 @@ func SafeExtract(archive, dest, selected string) (string, error) {
 	}
 	return filepath.Join(base, "bin", selected), nil
 }
+
+var maxExtractMemberSize int64 = 256 << 20
 
 func Catalog(url, checksum string) ([]byte, error) {
 	if len(checksum) != 64 {

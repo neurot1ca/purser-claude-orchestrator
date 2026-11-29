@@ -37,6 +37,13 @@ func TestMain(m *testing.M) {
 				_ = child.Process.Kill()
 				os.Exit(1)
 			}
+			config := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "plugins")
+			if err := os.MkdirAll(config, 0700); err != nil {
+				os.Exit(1)
+			}
+			if err := os.WriteFile(filepath.Join(config, "installed_plugins.json"), []byte(`{"plugins":{"purser@purser-local":[{"version":"0.1.12"}]}}`), 0600); err != nil {
+				os.Exit(1)
+			}
 		}
 		os.Exit(0)
 	}
@@ -47,6 +54,13 @@ func TestWaitDelayHelper(t *testing.T) {}
 
 func TestPluginUpdateWaitDelayClosesInheritedPipe(t *testing.T) {
 	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".claude-plugin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".claude-plugin", "plugin.json"), []byte(`{"version":"0.1.12"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	pidFile := filepath.Join(root, "grandchild.pid")
 	t.Setenv(waitDelayHelperEnv, "parent")
 	t.Setenv(waitDelayHelperEnv+"_PID_FILE", pidFile)
@@ -175,6 +189,16 @@ func TestReleasePathsCommitOnlyListedChangeAndResumeAfterReleaseCommit(t *testin
 	}
 }
 
+func TestReleasePathsParsesRenameNULRecords(t *testing.T) {
+	root := releaseFixture(t)
+	if out, err := testutil.Hide(exec.Command("git", "-C", root, "mv", "change.txt", "renamed.txt")).CombinedOutput(); err != nil {
+		t.Fatalf("git mv: %v: %s", err, out)
+	}
+	if _, err := releaseVersion(root, "0.1.13", "Renamed change", "rename change", false, filepath.Join(t.TempDir(), "market"), []string{"renamed.txt"}, "feature: rename change"); err != nil {
+		t.Fatalf("release rejected NUL-delimited rename record: %v", err)
+	}
+}
+
 func TestReleaseRejectsUnrelatedStagedFileWithoutChanges(t *testing.T) {
 	root := releaseFixture(t)
 	if err := os.WriteFile(filepath.Join(root, "change.txt"), []byte("selected\n"), 0644); err != nil {
@@ -221,7 +245,7 @@ func TestFailedPluginUpdateResumesWithoutNewCommits(t *testing.T) {
 		claude += ".exe"
 	}
 	source := filepath.Join(t.TempDir(), "fake-claude.go")
-	program := "package main\nimport (\"fmt\"; \"os\"; \"strings\")\nfunc main() { args := strings.Join(os.Args[1:], \" \" ); fmt.Println(\"fake claude:\", args); if strings.Contains(args, \"purser@purser-local\") { if code := os.Getenv(\"FAKE_CLAUDE_EXIT\"); code != \"\" && code != \"0\" { fmt.Println(\"controlled updater failure\"); os.Exit(7) } } }\n"
+	program := "package main\nimport (\"fmt\"; \"os\"; \"path/filepath\"; \"strings\")\nfunc main() { args := strings.Join(os.Args[1:], \" \" ); fmt.Println(\"fake claude:\", args); if strings.Contains(args, \"purser@purser-local\") { if code := os.Getenv(\"FAKE_CLAUDE_EXIT\"); code != \"\" && code != \"0\" { fmt.Println(\"controlled updater failure\"); os.Exit(7) }; p := filepath.Join(os.Getenv(\"CLAUDE_CONFIG_DIR\"), \"plugins\"); if err := os.MkdirAll(p, 0700); err != nil { os.Exit(8) }; if err := os.WriteFile(filepath.Join(p, \"installed_plugins.json\"), []byte(os.Getenv(\"FAKE_PLUGIN_STATE\")), 0600); err != nil { os.Exit(9) } } }\n"
 	if err := os.WriteFile(source, []byte(program), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +253,8 @@ func TestFailedPluginUpdateResumesWithoutNewCommits(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fake claude: %v: %s", err, out)
 	}
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("FAKE_PLUGIN_STATE", `{"plugins":{"purser@purser-local":[{"version":"0.1.13"}]}}`)
 	t.Setenv("FAKE_CLAUDE_EXIT", "7")
 	if err := runPluginUpdates(root, claude); err == nil || !strings.Contains(err.Error(), "plugin update purser@purser-local") {
 		t.Fatalf("expected controlled plugin update failure, got %v", err)
@@ -241,6 +267,10 @@ func TestFailedPluginUpdateResumesWithoutNewCommits(t *testing.T) {
 	if err := runPluginUpdates(root, claude); err != nil {
 		t.Fatalf("plugin update retry failed: %v", err)
 	}
+	t.Setenv("FAKE_PLUGIN_STATE", `{"plugins":{"purser@purser-local":[{"version":"0.1.12"}]}}`)
+	if err := runPluginUpdates(root, claude); err == nil || !strings.Contains(err.Error(), "does not match expected 0.1.13") {
+		t.Fatalf("outdated installed plugin version accepted: %v", err)
+	}
 	if got := gitOutput(t, root, "rev-list", "--count", "HEAD"); got != "3" {
 		t.Fatalf("retry created commits after failed plugin update: count=%s", got)
 	}
@@ -250,6 +280,35 @@ func TestFailedPluginUpdateResumesWithoutNewCommits(t *testing.T) {
 	}
 	if got := strings.Count(string(changelog), "## 0.1.13 — "); got != 1 {
 		t.Fatalf("retry duplicated changelog entry: count=%d", got)
+	}
+}
+
+func TestPluginUpdateTimeout(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".claude-plugin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".claude-plugin", "plugin.json"), []byte(`{"version":"1.2.3"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldTimeout := pluginUpdateTimeout
+	pluginUpdateTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { pluginUpdateTimeout = oldTimeout })
+	source := filepath.Join(t.TempDir(), "hang.go")
+	claude := filepath.Join(filepath.Dir(source), "hang")
+	if runtime.GOOS == "windows" {
+		claude += ".exe"
+	}
+	if err := os.WriteFile(source, []byte("package main\nimport \"time\"\nfunc main() { time.Sleep(time.Hour) }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	build := testutil.Hide(exec.Command("go", "build", "-o", claude, source))
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build timeout helper: %v: %s", err, out)
+	}
+	err := runPluginUpdates(root, claude)
+	if err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Fatalf("plugin update timeout error = %v", err)
 	}
 }
 

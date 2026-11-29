@@ -92,7 +92,7 @@ func DistributionSmoke(artifactDir string) error {
 	if _, _, err = verifyArchiveWithSums(archive, badFile); err == nil || !strings.Contains(err.Error(), "archive checksum mismatch") {
 		return fmt.Errorf("bad checksum was accepted")
 	}
-	fmt.Printf("{\"os\":%q,\"arch\":%q,\"selected_binary\":%q,\"digest\":%q,\"checks\":[\"archive checksum\",\"execute bit\",\"MCP initialize/ping\",\"direct lifecycle binary event\",\"direct enforcement binary event\",\"bad checksum rejected\",\"unsafe archive members rejected\"]}\n", goos, arch, name, archiveDigest)
+	fmt.Printf("{\"os\":%q,\"arch\":%q,\"selected_binary\":%q,\"digest\":%q,\"checks\":[\"archive checksum\",\"execute bit\",\"MCP initialize/ping\",\"direct lifecycle binary event\",\"direct enforcement binary event\",\"bad checksum rejected\"]}\n", goos, arch, name, archiveDigest)
 	return nil
 }
 
