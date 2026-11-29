@@ -42,7 +42,7 @@ func TestCommandForPlatformPreservesShellQuotingWithBound(t *testing.T) {
 		windows bool
 		want    string
 	}{
-		{name: "posix", want: `"/path with space/purser-hook" wait job --session-owner token --max-seconds 150`},
+		{name: "posix", want: `'/path with space/purser-hook' wait job --session-owner token --max-seconds 150`},
 		{name: "powershell", windows: true, want: `& '/path with space/purser-hook' wait job --session-owner token --max-seconds 150`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

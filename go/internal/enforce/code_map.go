@@ -2,6 +2,8 @@ package enforce
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,14 +60,36 @@ func startCodeMapCompletion(repo, stateRoot string, start func([]string, []strin
 	if err != nil {
 		return
 	}
-	_ = marker.Close()
-	executable, err := pluginroot.RuntimeExecutable(stateRoot)
-	if err == nil {
-		err = start([]string{executable, "code-map", "--repo", repo, "--budget-seconds", "60"}, os.Environ(), repo)
+	tokenBytes := make([]byte, 16)
+	if _, err = rand.Read(tokenBytes); err == nil {
+		_, err = marker.WriteString(hex.EncodeToString(tokenBytes))
+	}
+	if closeErr := marker.Close(); err == nil {
+		err = closeErr
 	}
 	if err != nil {
 		_ = os.Remove(path)
+		return
 	}
+	token := hex.EncodeToString(tokenBytes)
+	executable, err := pluginroot.RuntimeExecutable(stateRoot)
+	if err == nil {
+		err = start([]string{executable, "code-map", "--repo", repo, "--budget-seconds", "60", "--completion-token", token}, os.Environ(), repo)
+	}
+	if err != nil {
+		_ = ReleaseCodeMapCompletion(path, token)
+	}
+}
+
+func ReleaseCodeMapCompletion(path, token string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if token == "" || string(data) != token {
+		return errors.New("code map completion marker ownership changed")
+	}
+	return os.Remove(path)
 }
 
 func codeMapCompletionMarker(repo, stateRoot string) (string, error) {

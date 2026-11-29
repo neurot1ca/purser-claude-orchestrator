@@ -46,7 +46,7 @@ func PostMechanicalLearning(config map[string]any, root, pluginRoot, projectKey,
 				}
 			}
 		}
-		if err := recordMechanicalSample(root, fmt.Sprint(pending["model"]), accepted); err != nil {
+		if err := recordMechanicalSample(root, stringValue(pending["model"]), accepted); err != nil {
 			return
 		}
 	}
@@ -59,16 +59,17 @@ func PostMechanicalLearning(config map[string]any, root, pluginRoot, projectKey,
 	}
 	served := ""
 	if pending["agent"] == "opencode" {
-		served = fmt.Sprint(pending["model"])
+		served = stringValue(pending["model"])
 	}
-	prompt := fmt.Sprint(pending["shadow_prompt"])
+	prompt := stringValue(pending["shadow_prompt"])
 	if pending["mechanical_opencode"] != true {
 		prompt = mechanicalVerificationPrompt(bundle)
 	}
 	if session == "" {
 		session = stringValue(pending["thread_id"])
 	}
-	_, _ = startMechanicalShadow(root, projectKey, fmt.Sprint(repository), prompt, fmt.Sprint(bundle["implementer_report"]), served, session)
+	acceptedOutcome, _ := json.Marshal(map[string]any{"verdict": "PASS", "changed_paths": anyStringList(bundle["changed_paths"])})
+	_, _ = startMechanicalShadow(root, projectKey, stringValue(repository), prompt, string(acceptedOutcome), served, session)
 }
 
 // MechanicalScore returns the Laplace-smoothed success rate once measured.
@@ -87,7 +88,7 @@ func MechanicalScore(samples []bool) (float64, bool) {
 
 func mechanicalVerificationPrompt(bundle map[string]any) string {
 	paths := anyStringList(bundle["changed_paths"])
-	return "Read-only mechanical verification. Inspect the accepted change and report whether it satisfies the implementer report. Do not modify files. Changed paths: " + strings.Join(paths, ", ") + "\nAccepted report:\n" + fmt.Sprint(bundle["implementer_report"])
+	return "Read-only mechanical verification. Inspect the changed paths and report whether the accepted change is valid. Return only JSON: {\"verdict\":\"PASS\" or \"FAIL\",\"changed_paths\":[...]} . Do not modify files. Changed paths: " + strings.Join(paths, ", ")
 }
 
 func workerValidationPassed(validation map[string]any) bool {
@@ -568,10 +569,14 @@ func mechanicalRaceScore(inventory map[string]any, race map[string]any, model st
 	if stage == "newcomer_vs_leader" {
 		leader := mechanicalRaceLeader(inventory, race)
 		if model == leader {
-			for _, raw := range inventory["candidates"].([]any) {
+			candidates, _ := inventory["candidates"].([]any)
+			for _, raw := range candidates {
 				candidate, _ := raw.(map[string]any)
 				if candidate != nil && candidate["id"] == model {
 					history, _ := candidate["mechanical_samples"].([]any)
+					if len(history) > mechanicalMaxSamples {
+						history = history[len(history)-mechanicalMaxSamples:]
+					}
 					return MechanicalScore(anyBools(history))
 				}
 			}
@@ -801,6 +806,12 @@ func startMechanicalShadow(root, projectKey, repository, prompt, report, served,
 		return false, err
 	}
 	lock := filepath.Join(shadows, "running.lock")
+	if recovered, recoverErr := recoverStaleMechanicalShadow(shadows, time.Now()); recoverErr != nil || !recovered {
+		if recoverErr != nil {
+			return false, recoverErr
+		}
+		return false, nil
+	}
 	lf, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return false, err
@@ -827,7 +838,7 @@ func startMechanicalShadow(root, projectKey, repository, prompt, report, served,
 		return false, err
 	}
 	scratch := filepath.Join(shadows, "run-"+scratchID)
-	jobData, err := json.Marshal(map[string]any{"model": model, "repository": repository, "prompt": prompt, "accepted_report": report, "scratch": scratch, "project_key": projectKey, "state_root": root})
+	jobData, err := json.Marshal(map[string]any{"model": model, "repository": repository, "prompt": prompt, "accepted_outcome": report, "scratch": scratch, "project_key": projectKey, "state_root": root})
 	if err == nil {
 		err = atomicWrite(job, jobData)
 	}

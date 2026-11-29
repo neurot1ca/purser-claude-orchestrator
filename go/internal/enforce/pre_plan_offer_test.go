@@ -116,7 +116,11 @@ func TestPrePlanRedirect(t *testing.T) {
 					t.Fatalf("redirect reason=%q", reason)
 				}
 				if matches, _ := filepath.Glob(filepath.Join(state, "pending", "*.json")); len(matches) != 0 {
-					t.Fatalf("pending files created: %v", matches)
+					for _, match := range matches {
+						if !strings.HasSuffix(match, ".denied.json") {
+							t.Fatalf("pending files created: %v", matches)
+						}
+					}
 				}
 				if matches, _ := filepath.Glob(filepath.Join(state, "projects", "*", "scope_leases.json")); len(matches) != 0 {
 					t.Fatalf("lease files created: %v", matches)

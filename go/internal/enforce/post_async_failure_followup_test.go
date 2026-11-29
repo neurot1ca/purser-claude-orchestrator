@@ -190,6 +190,16 @@ func TestPostAsyncFailureFollowupTerminalFailedResultFinalizes(t *testing.T) {
 	}
 }
 
+func TestAsyncFailureInterruptedUsesFailureHookFields(t *testing.T) {
+	response := mapValue(asyncFailureInterrupted()["hookSpecificOutput"])
+	if response["hookEventName"] != "PostToolUseFailure" || response["additionalContext"] == "" {
+		t.Fatalf("failure hook output = %#v", response)
+	}
+	if len(response) != 2 || response["updatedToolOutput"] != nil || response["updatedMCPToolOutput"] != nil {
+		t.Fatalf("failure hook returned unsupported fields: %#v", response)
+	}
+}
+
 func replaceFailureState(value any, root string) any {
 	switch item := value.(type) {
 	case string:

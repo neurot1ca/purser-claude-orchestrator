@@ -284,6 +284,12 @@ func TestPostToolUseDispatchOffersCachedCodexModelUpgrade(t *testing.T) {
 		`{"models":[{"slug":"gpt-6.2-sol","visibility":"list"}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// A delivered Gemini notice from the legacy single-slot format must not
+	// occupy or suppress the Codex family's independent notice.
+	if err := os.WriteFile(filepath.Join(state, "model-version-notice.json"), []byte(
+		`{"current":"Gemini","new":"gemini-4-neon"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	event := map[string]any{"hook_event_name": "PostToolUse", "tool_name": "mcp__codex-main__codex_start",
 		"tool_use_id": "model-upgrade-dispatch", "session_id": "model-upgrade-session"}
 	call := "model-upgrade-call"

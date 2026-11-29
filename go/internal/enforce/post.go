@@ -1,6 +1,7 @@
 package enforce
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"purser-hook/internal/contextio"
 	"purser-hook/internal/fsretry"
 	"purser-hook/internal/lease"
 )
@@ -226,11 +228,20 @@ func PostInternalError(event map[string]any, root string) (map[string]any, error
 			}
 		}
 	}
-	response, err := replacement(bundle, "updatedToolOutput")
+	repository, _ := resolveProjectRoot(event, nil)
+	field := postOutputField(pointerValue(repository))
+	response, err := replacement(bundle, field)
 	if err != nil {
 		return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PostToolUse", "updatedToolOutput": []any{map[string]any{"type": "text", "text": `{}`}}}}, cause
 	}
 	return response, cause
+}
+
+func postOutputField(repository string) string {
+	if config, err := loadPreConfig(repository); err == nil && stringValue(config["post_tool_output_field"]) != "" {
+		return stringValue(config["post_tool_output_field"])
+	}
+	return "updatedToolOutput"
 }
 
 func postDiagnostic(event map[string]any, cause error) map[string]any {
@@ -240,17 +251,44 @@ func postDiagnostic(event map[string]any, cause error) map[string]any {
 }
 
 func writePostDiagnostic(root string, event map[string]any, cause error) error {
+	return appendBoundedDiagnostic(root, diagnosticJSON(postDiagnostic(event, cause)))
+}
+
+const diagnosticMaxBytes = 1 << 20
+
+func appendBoundedDiagnostic(root string, encoded []byte) error {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(root, "diagnostics.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	path := filepath.Join(root, "diagnostics.jsonl")
+	unlock, err := contextio.LockFile(path + ".lock")
 	if err != nil {
 		return err
 	}
-	_, writeErr := f.Write(append(diagnosticJSON(postDiagnostic(event, cause)), '\n'))
+	defer unlock()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(append(encoded, '\n'))
 	closeErr := f.Close()
 	if writeErr != nil {
 		return writeErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() <= diagnosticMaxBytes {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	start := len(data) - diagnosticMaxBytes
+	if newline := bytes.IndexByte(data[start:], '\n'); newline >= 0 {
+		start += newline + 1
+	}
+	return os.WriteFile(path, data[start:], 0600)
 }

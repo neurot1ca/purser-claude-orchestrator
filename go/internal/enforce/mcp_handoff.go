@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"purser-hook/internal/contextio"
+	"purser-hook/internal/lease"
 	"purser-hook/internal/waiter"
 )
 
@@ -396,7 +397,11 @@ func ClaimMCPHandoff(root string, owner waiter.Owner, id, tool string, input map
 			} else {
 				retErr = errors.Join(retErr, releaseErr)
 			}
+			return
 		}
+		// This call owns the released lock. Removal is best-effort because a
+		// Windows reader or antivirus scanner may still deny deletion.
+		_ = os.Remove(path + ".lock")
 	}()
 	h, err := readMCPHandoff(path)
 	if err != nil {
@@ -404,8 +409,12 @@ func ClaimMCPHandoff(root string, owner waiter.Owner, id, tool string, input map
 	}
 	a, e1 := json.Marshal(input)
 	b, e2 := json.Marshal(h.Input)
+	age := time.Since(h.Created)
+	if age < 0 {
+		age = 0
+	}
 	if h.Owner != owner || h.ToolUseID != id || h.SessionID == "" || h.Tool != tool || !codexTools[tool] ||
-		h.Created.IsZero() || time.Since(h.Created) < 0 || time.Since(h.Created) > 10*time.Minute ||
+		h.Created.IsZero() || age > 10*time.Minute ||
 		e1 != nil || e2 != nil || input == nil || !bytes.Equal(a, b) {
 		return nil, errors.New("MCP handoff binding/lifecycle mismatch")
 	}
@@ -435,8 +444,23 @@ func PrepareMCP(root string, owner waiter.Owner, id, tool string, input map[stri
 	if err != nil {
 		return nil, err
 	}
+	leaseOwner := ""
+	leaseDurable := false
+	defer func() {
+		if leaseOwner != "" && !leaseDurable {
+			_ = lease.New(filepath.Join(root, "projects", projectKey(&h.Cwd))).Release(leaseOwner, float64(time.Now().UnixNano())/1e9)
+		}
+	}()
 	event := h.event()
 	h.Response, err = Pre(event, root)
+	if pendingFile, pathErr := pendingPath(root, event); pathErr == nil {
+		if data, readErr := os.ReadFile(pendingFile); readErr == nil {
+			var pending map[string]any
+			if json.Unmarshal(data, &pending) == nil {
+				leaseOwner = stringValue(pending["lease_owner"])
+			}
+		}
+	}
 	if err != nil && strings.HasSuffix(tool, "__codex_apply") && (input["acceptOnly"] == true || h.AgentID != "") {
 		h.Response = denyPre("MCP_PREPARATION_FAILED", "acceptance/apply preparation failed")
 	}
@@ -464,6 +488,7 @@ func PrepareMCP(root string, owner waiter.Owner, id, tool string, input map[stri
 		h.Effective = h.Input
 		return h, pathErr
 	}
+	leaseDurable = true
 	return h, err
 }
 

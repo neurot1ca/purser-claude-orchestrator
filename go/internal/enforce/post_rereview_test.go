@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -62,8 +63,19 @@ func TestPostRereviewPythonFixture(t *testing.T) {
 			if repair, ok := bundle["micro_repair"].(map[string]any); ok {
 				actual["repair_status"] = repair["status"]
 			}
-			if !reflect.DeepEqual(actual, tc.Expected) {
-				t.Fatalf("final review = %#v; Python oracle = %#v", actual, tc.Expected)
+			want := tc.Expected
+			if receipt, ok := want["audit_receipt"].(map[string]any); ok {
+				paths, _ := input["changed_paths"].([]any)
+				changedPaths := make([]string, 0, len(paths))
+				for _, path := range paths {
+					if value, ok := path.(string); ok {
+						changedPaths = append(changedPaths, value)
+					}
+				}
+				receipt["commit_command"] = postCommitCommand(changedPaths, "feat("+stringValue(input["task_id"])+"): implement changes")
+			}
+			if !reflect.DeepEqual(actual, want) {
+				t.Fatalf("final review = %#v; Python oracle = %#v", actual, want)
 			}
 		})
 	}
@@ -76,12 +88,19 @@ func TestPostRereviewCommitCommandIncludesAllChangedPaths(t *testing.T) {
 	}
 	receipt := buildPostAuditReceipt(map[string]any{"changed_paths": paths}, "task-12")
 
-	quoted := make([]string, len(paths))
-	for i, path := range paths {
-		quoted[i] = `"` + path + `"`
-	}
-	want := `git add ` + strings.Join(quoted, " ") + ` && git commit -m "feat(task-12): implement changes"`
+	want := postCommitCommand(paths, "feat(task-12): implement changes")
 	if got := receipt["commit_command"]; got != want {
 		t.Fatalf("commit_command = %q; want %q", got, want)
+	}
+}
+
+func TestPostCommitCommandQuotesShellMetacharacters(t *testing.T) {
+	command := postCommitCommand([]string{"src/$(touch bad).go", "src/O'Neil `echo bad`.go", `src\nested\file.go`}, "feat($task): O'Neil `echo bad`")
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(command, "'src/$(touch bad).go'") || !strings.Contains(command, "'src/O''Neil `echo bad`.go'") || !strings.Contains(command, "'src/nested/file.go'") || !strings.Contains(command, "git commit -m 'feat($task): O''Neil `echo bad`'") || !strings.Contains(command, "if ($LASTEXITCODE -eq 0)") {
+			t.Fatalf("not safely quoted for PowerShell: %s", command)
+		}
+	} else if !strings.Contains(command, "'src/$(touch bad).go'") || !strings.Contains(command, "'src/O'\\''Neil `echo bad`.go'") || !strings.Contains(command, `'src\nested\file.go'`) || !strings.Contains(command, "git commit -m 'feat($task): O'\\''Neil `echo bad`'") || !strings.Contains(command, " && git commit -m ") {
+		t.Fatalf("not safely quoted for POSIX sh: %s", command)
 	}
 }

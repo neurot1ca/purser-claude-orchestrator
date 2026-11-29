@@ -32,10 +32,10 @@ func PostToolUseFailure(event map[string]any, root string) (response map[string]
 		return failureErrorOutput(safeError(err))
 	}
 	defer func() { response = appendMCPPostContext(response, "PostToolUseFailure", context) }()
+	if consumeDeniedStart(root, event) {
+		return nil
+	}
 	if strings.HasSuffix(tool, "__codex_start") {
-		if consumeDeniedStart(root, event) {
-			return nil
-		}
 		return postFailureStart(event, root)
 	}
 	if strings.HasSuffix(tool, "__codex_result") || strings.HasSuffix(tool, "__codex_cancel") {

@@ -356,7 +356,7 @@ func TestStartMechanicalShadowLaunchesBundledCommand(t *testing.T) {
 	if err = json.Unmarshal(data, &job); err != nil {
 		t.Fatal(err)
 	}
-	for key, want := range map[string]string{"model": "shadow", "prompt": "prompt", "repository": "repo", "accepted_report": "accepted", "project_key": "project", "state_root": root} {
+	for key, want := range map[string]string{"model": "shadow", "prompt": "prompt", "repository": "repo", "project_key": "project", "state_root": root} {
 		if job[key] != want {
 			t.Errorf("job[%q] = %#v, want %q", key, job[key], want)
 		}
@@ -704,7 +704,7 @@ func TestMechanicalNewcomerUsesLeaderHistoryForStrictWin(t *testing.T) {
 		{"three of three stays open against nine of ten", 9, 10, []bool{true, true, true}, false, ""},
 		{"five of five beats nine of ten", 9, 10, []bool{true, true, true, true, true}, true, "challenger"},
 		{"ten samples without a win loses", 5, 10, []bool{true, false, false, true, true, false, false, false, false, false}, true, "leader"},
-		{"impossible to catch up loses early", 20, 20, []bool{true, true, true}, true, "leader"},
+		{"equal recent windows remain open", 20, 20, []bool{true, true, true}, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -797,10 +797,13 @@ func TestMechanicalBracketTieKeepsStableOrder(t *testing.T) {
 
 func TestMechanicalVerificationPrompt(t *testing.T) {
 	prompt := mechanicalVerificationPrompt(map[string]any{"changed_paths": []any{"a.go", "b.go"}, "implementer_report": "report"})
-	for _, want := range []string{"Read-only", "a.go, b.go", "report", "Do not modify"} {
+	for _, want := range []string{"Read-only", "a.go, b.go", "Do not modify"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt %q lacks %q", prompt, want)
 		}
+	}
+	if strings.Contains(prompt, "accepted report") {
+		t.Fatalf("prompt disclosed accepted report: %q", prompt)
 	}
 }
 

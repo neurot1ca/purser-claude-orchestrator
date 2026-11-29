@@ -212,6 +212,7 @@ func TestEditDelegation(t *testing.T) {
 				}
 				if name == "bad-index" {
 					write(filepath.Join(state, "async_jobs", id+".json"), "broken")
+					deny = true
 				}
 			case "large-directory":
 				deny = true
@@ -251,7 +252,7 @@ func TestShellEditDelegation(t *testing.T) {
 		tracked, ignored, outside, deny bool
 	}{
 		{name: "tracked denied", roles: "[roles]\ncoder='codex'\n", tracked: true, deny: true},
-		{name: "untracked allowed", roles: "[roles]\ncoder='codex'\n"},
+		{name: "untracked denied", roles: "[roles]\ncoder='codex'\n", deny: true},
 		{name: "ignored allowed", roles: "[roles]\ncoder='codex'\n", tracked: true, ignored: true},
 		{name: "outside allowed", roles: "[roles]\ncoder='codex'\n", outside: true},
 		{name: "claude mode", roles: "[roles]\ncoder='claude'\n", tracked: true},

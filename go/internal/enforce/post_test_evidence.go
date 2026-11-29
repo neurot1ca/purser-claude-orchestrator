@@ -47,6 +47,9 @@ func postReadTestEvidence(threadID string) ([]any, bool) {
 			lastEdit = i
 		case "command_execution", "CommandExecution":
 			command := postTestCommand(item)
+			if testevidence.IsEditCommand(command) {
+				lastEdit = i
+			}
 			target, code := testevidence.ExitCode(command, item["exit_code"])
 			if target == "" {
 				continue

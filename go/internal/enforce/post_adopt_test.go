@@ -233,6 +233,35 @@ func TestPostAdopt(t *testing.T) {
 	}
 }
 
+func TestPostDeltaScansAdoptedWorktreeForWeakeningCandidates(t *testing.T) {
+	repo := postDeltaRepo(t)
+	path := "scope/check_test.go"
+	adoptTestWrite(t, repo, path, "package scope\n\nimport \"testing\"\n\nfunc TestCheck(t *testing.T) { t.Fatal(\"keep\") }\n")
+	git(t, repo, "add", path)
+	git(t, repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "test fixture")
+	worktree := filepath.Join(t.TempDir(), "worktree")
+	git(t, repo, "worktree", "add", "--detach", worktree, "HEAD")
+	mainBaseline := CaptureMainCheckoutBaseline(repo, nil)
+	baseline := postScopeBaseline(t, worktree, []string{"scope"})
+	snapshot, err := ledger.CheckoutSnapshot(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := map[string]any{"phase": "implementation", "scope": []string{"scope"}, "baseline": baseline,
+		"lease_owner": "fixture", "worktree_path": worktree, "worktree_snapshot": snapshot, "main_checkout_baseline": mainBaseline}
+	adoptTestWrite(t, repo, path, "package scope\n\nimport \"testing\"\n\nfunc TestCheck(t *testing.T) { /* assertion removed */ }\n")
+	bundle := baseBundle("")
+	if _, err := assemblePostDelta(repo, pending, bundle, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range bundle["findings"].([]any) {
+		if finding := mapValue(raw); finding["code"] == "TEST_ASSERTION_REMOVED_CANDIDATE" {
+			return
+		}
+	}
+	t.Fatalf("adopted test weakening was not inspected: %#v", bundle["findings"])
+}
+
 func TestPostAdoptAutocrlf(t *testing.T) {
 	repo := postDeltaRepo(t)
 	git(t, repo, "config", "core.autocrlf", "true")

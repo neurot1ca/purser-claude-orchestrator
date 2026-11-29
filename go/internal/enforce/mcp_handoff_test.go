@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"purser-hook/internal/lease"
 	"purser-hook/internal/testutil"
 	"purser-hook/internal/waiter"
 )
@@ -154,6 +155,115 @@ func TestMCPHandoffStaleLifecycle(t *testing.T) {
 	}
 	if _, err := ClaimMCPHandoff(root, owner, "old", h.Tool, h.Input); err == nil {
 		t.Fatal("expired call accepted")
+	}
+}
+
+func TestMCPHandoffBackwardClockStep(t *testing.T) {
+	root, owner, event := mcpFixture(t, "clock-step", "codex")
+	if err := PublishMCPHandoff(root, owner, event); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := handoffPath(root, owner, "clock-step")
+	h, err := readMCPHandoff(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Created = time.Now().Add(30 * time.Second)
+	if err := writeMCPHandoff(path, h); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ClaimMCPHandoff(root, owner, "clock-step", h.Tool, h.Input); err != nil {
+		t.Fatalf("small backward clock step rejected: %v", err)
+	}
+}
+
+func TestMCPHandoffCallLockCleanup(t *testing.T) {
+	root, owner, event := mcpFixture(t, "lock-cleanup", "codex")
+	if err := PublishMCPHandoff(root, owner, event); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := handoffPath(root, owner, "lock-cleanup")
+	if _, err := ClaimMCPHandoff(root, owner, "lock-cleanup", stringValue(event["tool_name"]), event["tool_input"].(map[string]any)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path + ".lock"); !os.IsNotExist(err) {
+		t.Fatalf("released call lock remains: %v", err)
+	}
+
+	root, owner, event = mcpFixture(t, "lock-cleanup-denied", "codex")
+	if err := PublishMCPHandoff(root, owner, event); err != nil {
+		t.Fatal(err)
+	}
+	path, _ = handoffPath(root, owner, "lock-cleanup-denied")
+	originalLocker := mcpHandoffLocker
+	mcpHandoffLocker = func(path string) (func() error, error) {
+		unlock, err := originalLocker(path)
+		if err != nil {
+			return nil, err
+		}
+		return func() error {
+			if err := unlock(); err != nil {
+				return err
+			}
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(path, "held"), nil, 0600)
+		}, nil
+	}
+	defer func() {
+		mcpHandoffLocker = originalLocker
+		_ = os.Remove(filepath.Join(path+".lock", "held"))
+		_ = os.Remove(path + ".lock")
+	}()
+	if _, err := ClaimMCPHandoff(root, owner, "lock-cleanup-denied", stringValue(event["tool_name"]), event["tool_input"].(map[string]any)); err != nil {
+		t.Fatalf("best-effort lock deletion failed the claim: %v", err)
+	}
+}
+
+func TestMCPPreparationWriteFailureReleasesLease(t *testing.T) {
+	root, owner, event := mcpFixture(t, "lease-write-failure", "codex")
+	if err := PublishMCPHandoff(root, owner, event); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := handoffPath(root, owner, "lease-write-failure")
+	cwd := event["cwd"].(string)
+	project := projectKey(&cwd)
+	projectRoot := filepath.Join(root, "projects", project)
+	leaseOwner := "mcp-lease-owner"
+	if got := lease.New(projectRoot).Acquire(leaseOwner, "mcp-task", []string{"src"}, lease.AcquireOptions{}, float64(time.Now().Unix())); got.Status != "OK" {
+		t.Fatalf("seed lease: %#v", got)
+	}
+	pendingFile, err := pendingPath(root, (&MCPHandoff{SessionID: "hook-session", ToolUseID: "lease-write-failure"}).event())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(pendingFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pendingFile, []byte(`{"lease_owner":"mcp-lease-owner"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original := runPreDecision
+	runPreDecision = func(map[string]any, string, map[string]any) (map[string]any, error) {
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			return nil, err
+		}
+		return map[string]any{"hookSpecificOutput": map[string]any{}}, nil
+	}
+	defer func() { runPreDecision = original }()
+	if _, err := PrepareMCP(root, owner, "lease-write-failure", stringValue(event["tool_name"]), event["tool_input"].(map[string]any)); err == nil {
+		t.Fatal("prepared handoff write unexpectedly succeeded")
+	}
+	state, err := lease.New(projectRoot).OwnerState(leaseOwner, float64(time.Now().Unix()))
+	if err != nil || state != "RELEASED" {
+		t.Fatalf("lease state after failed handoff write = %q, %v", state, err)
 	}
 }
 

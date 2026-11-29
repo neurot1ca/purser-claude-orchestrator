@@ -5,6 +5,7 @@ import "purser-hook/internal/testutil"
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -637,13 +638,13 @@ func TestReviewerValidationSummary(t *testing.T) {
 	t.Run("more than four entries and total cap", func(t *testing.T) {
 		evidence := make([]any, 6)
 		for i := range evidence {
-			evidence[i] = map[string]any{"command": strings.Repeat("c", 160), "exit_code": 0, "output_tail": strings.Repeat("o", 120)}
+			evidence[i] = map[string]any{"command": fmt.Sprintf("test-%d", i), "exit_code": 0, "output_tail": fmt.Sprintf("output-%d", i)}
 		}
 		got := reviewerValidationSummary(map[string]any{"worker_validation": map[string]any{
 			"status": "PASS", "summary": "ok", "test_evidence": evidence,
 		}})
 		addition := strings.TrimPrefix(got, base)
-		if len([]byte(addition)) > 800 || strings.Count(addition, "\nTest: ") != 4 || strings.Count(addition, "Test:") != 4 {
+		if len([]byte(addition)) > 800 || strings.Count(addition, "\nTest: ") != 4 || strings.Count(addition, "Test:") != 4 || strings.Contains(addition, "test-0") || strings.Contains(addition, "test-1") || !strings.Contains(addition, "test-2") || !strings.Contains(addition, "test-5") {
 			t.Fatalf("addition bytes=%d, want four separate evidence lines: %q", len([]byte(addition)), addition)
 		}
 	})

@@ -32,7 +32,7 @@ func Command(jobID string, maxSeconds ...int64) string {
 }
 
 func commandForPlatform(executable, jobID, token string, maxSeconds int64, windows bool) string {
-	command := `"` + executable + `" wait ` + jobID + ` --session-owner ` + token
+	command := shellQuote(executable) + " wait " + jobID + " --session-owner " + token
 	if windows {
 		command = "& " + powerShellQuote(executable) + " wait " + jobID + " --session-owner " + token
 	}

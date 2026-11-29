@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"purser-hook/internal/contextio"
@@ -442,10 +441,6 @@ func postAsyncAuditReceipt(bundle map[string]any) map[string]any {
 	if len(paths) > 10 {
 		paths = paths[:10]
 	}
-	quoted := make([]string, len(paths))
-	for i, path := range paths {
-		quoted[i] = fmt.Sprintf("%q", path)
-	}
 	task := stringValue(bundle["task_id"])
 	if task == "" {
 		task = "task"
@@ -454,7 +449,7 @@ func postAsyncAuditReceipt(bundle map[string]any) map[string]any {
 		"model": bundle["model"], "effort": bundle["effort"],
 		"reviewer1_verdict":  firstNonNil(bundle["reviewer1_result"], bundle["reviewer1_skipped_reason"]),
 		"validation_summary": fmt.Sprintf("validation=%v, delta=%vL/%vF", bundle["validation"], bundle["delta_lines"], bundle["delta_files"]),
-		"commit_command":     fmt.Sprintf("git add %s && git commit -m %q", strings.Join(quoted, " "), "feat("+task+"): implement changes")}
+		"commit_command":     postCommitCommand(paths, "feat("+task+"): implement changes")}
 }
 
 func firstNonNil(values ...any) any {

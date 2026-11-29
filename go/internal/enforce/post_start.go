@@ -21,6 +21,9 @@ func postStart(event map[string]any, root string) (map[string]any, error) {
 	if event["hook_event_name"] != "PostToolUse" || !strings.HasSuffix(stringValue(event["tool_name"]), "__codex_start") {
 		return map[string]any{}, nil
 	}
+	if configField, ok := event["post_tool_output_field"].(string); ok && (configField == "updatedToolOutput" || configField == "updatedMCPToolOutput") {
+		field = configField
+	}
 	callKeyValue, err := callKey(event)
 	if err != nil {
 		return postStartFailure(event, root, nil, "tool_use_id is missing"), nil
@@ -47,9 +50,6 @@ func postStart(event map[string]any, root string) (map[string]any, error) {
 	expected := hex.EncodeToString(sum[:])
 	state := stringValue(value["state"])
 	hostLaunchUnconfirmed := state == "FAILED" && value["errorCode"] == "HOST_LAUNCH_UNCONFIRMED"
-	if configField, ok := event["post_tool_output_field"].(string); ok && (configField == "updatedToolOutput" || configField == "updatedMCPToolOutput") {
-		field = configField
-	}
 	processUnconfirmed := state == "UNKNOWN_OR_IN_PROGRESS" && value["errorCode"] == "PROCESS_UNCONFIRMED"
 	if jobID == "" || jobID != expected || (state != "QUEUED" && state != "RUNNING" && state != "SUCCEEDED" && !hostLaunchUnconfirmed && !processUnconfirmed) || codexResponseIsError(event["tool_response"]) {
 		message := stringValue(value["errorCode"])
@@ -119,6 +119,10 @@ func codexResponseIsError(response any) bool {
 }
 
 func postStartFailure(event map[string]any, root string, pending map[string]any, reason string) map[string]any {
+	field := "updatedToolOutput"
+	if configField, ok := event["post_tool_output_field"].(string); ok && (configField == "updatedToolOutput" || configField == "updatedMCPToolOutput") {
+		field = configField
+	}
 	key, keyErr := callKey(event)
 	if keyErr != nil {
 		key = "unknown"
@@ -164,5 +168,5 @@ func postStartFailure(event map[string]any, root string, pending map[string]any,
 	context := "Codex failed with an ambiguous outcome; work_performed is UNKNOWN, FULL Claude review is required, and evidence is at " + evidencePath + "."
 	result := []byte(`{"state": "FAILED", "ambiguous_outcome": true, "claude_review_mode": "FULL"}`)
 	return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PostToolUse",
-		"additionalContext": context, "updatedToolOutput": []any{map[string]any{"type": "text", "text": string(result)}}}}
+		"additionalContext": context, field: []any{map[string]any{"type": "text", "text": string(result)}}}}
 }

@@ -1906,3 +1906,83 @@ func TestApplyValidationObservationRejectsUnboundedIdentifiers(t *testing.T) {
 		}
 	}
 }
+
+func TestObservationAuditMarkerRetentionDedupeAndTaskLock(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "telemetry")
+	spool := filepath.Join(root, "events", "spool")
+	merged := filepath.Join(spool, ".merged")
+	if err := os.MkdirAll(merged, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(merged, "old-event")
+	if err := os.WriteFile(marker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-observationMergedMarkerRetention - time.Hour)
+	if err := os.Chtimes(marker, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := mergeObservationSpool(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("expired marker remains: %v", err)
+	}
+
+	index := filepath.Join(root, "events", "by_task", "dedupe.jsonl")
+	line := []byte(`{"event_id":"same"}` + "\n")
+	if err := appendObservationOnce(index, line, "same"); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendObservationOnce(index, line, "same"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(index)
+	if err != nil || bytes.Count(data, []byte("same")) != 1 {
+		t.Fatalf("dedupe output = %q, %v", data, err)
+	}
+
+	lockPath := filepath.Join(root, "events", ".append.lock")
+	release, err := contextio.LockFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectKey := "unresolved"
+	taskPath := filepath.Join(filepath.Dir(root), "projects", projectKey, "telemetry", "tasks", "locked-task.json")
+	done := make(chan error, 1)
+	go func() { done <- updateObservationTask(root, "locked-task", projectKey) }()
+	time.Sleep(50 * time.Millisecond)
+	if _, err = os.Stat(taskPath); !os.IsNotExist(err) {
+		t.Fatalf("task mutated while append lock held: %v", err)
+	}
+	if err = release(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err = <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("task update did not proceed after lock release")
+	}
+}
+
+func TestDiagnosticAuditRetention(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "diagnostics.jsonl")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("old diagnostic\n"), diagnosticMaxBytes/15+2), 0600); err != nil {
+		t.Fatal(err)
+	}
+	event := map[string]any{"tool_name": "test", "hook_event_name": "PreToolUse", "tool_use_id": "latest"}
+	if err := writeDiagnostic(root, event, errors.New("latest")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > diagnosticMaxBytes || !bytes.Contains(data, []byte("latest")) {
+		t.Fatalf("diagnostics size=%d or latest record missing", len(data))
+	}
+}

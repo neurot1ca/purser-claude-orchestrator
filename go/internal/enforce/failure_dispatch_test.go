@@ -37,6 +37,28 @@ func TestDeniedStartFailureHasNoAmbiguousContext(t *testing.T) {
 	}
 }
 
+func TestDeniedApplyFailureDoesNotReportWiringError(t *testing.T) {
+	root := t.TempDir()
+	event := map[string]any{"hook_event_name": "PreToolUse", "tool_name": "mcp__codex-main__codex_apply",
+		"session_id": "denied-apply-session", "tool_use_id": "denied-apply-call",
+		"tool_input": map[string]any{"jobId": "invalid"}}
+	response, err := Pre(event, root)
+	if err != nil || mapValue(response["hookSpecificOutput"])["permissionDecision"] != "deny" {
+		t.Fatalf("PreToolUse did not deny invalid apply: %#v, %v", response, err)
+	}
+	key, _ := callKey(event)
+	if !fileExists(deniedStartPath(root, key)) {
+		t.Fatal("denied Purser tool marker was not recorded")
+	}
+	event["hook_event_name"], event["error"] = "PostToolUseFailure", "blocked by PreToolUse"
+	if response := PostToolUseFailure(event, root); response != nil {
+		t.Fatalf("denied apply failure response = %#v, want nil", response)
+	}
+	if fileExists(deniedStartPath(root, key)) {
+		t.Fatal("denied Purser tool marker was not consumed")
+	}
+}
+
 func TestFailureMissingPendingRemainsAmbiguous(t *testing.T) {
 	event := map[string]any{"hook_event_name": "PostToolUseFailure", "tool_name": "mcp__codex-main__codex_start",
 		"session_id": "missing-pending-session", "tool_use_id": "missing-pending-call"}
@@ -55,8 +77,8 @@ func TestPostToolUseFailureDispatchesEveryCodexToolKind(t *testing.T) {
 		{"mcp__codex-main__codex", "PostToolUseFailure"},
 		{"mcp__codex-main__codex-reply", "PostToolUseFailure"},
 		{"mcp__codex-main__codex_start", "PostToolUseFailure"},
-		{"mcp__codex-main__codex_result", "PostToolUse"},
-		{"mcp__codex-main__codex_cancel", "PostToolUse"},
+		{"mcp__codex-main__codex_result", "PostToolUseFailure"},
+		{"mcp__codex-main__codex_cancel", "PostToolUseFailure"},
 	}
 	for _, item := range cases {
 		t.Run(strings.TrimPrefix(item.tool, "mcp__codex-main__"), func(t *testing.T) {

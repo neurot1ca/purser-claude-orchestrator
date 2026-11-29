@@ -657,7 +657,7 @@ func appendPostDispatchReceipt(response map[string]any, root string, event, pend
 	}
 	if strings.HasSuffix(stringValue(event["tool_name"]), "__codex_start") && pending["async_ready"] == true {
 		_, _, _ = models.DiscoverCachedCodexVersion()
-		if report := contextio.TakeModelVersionReport(); report != "" {
+		if report := contextio.TakeModelVersionReport("codex"); report != "" {
 			if context != "" {
 				context += "\n"
 			}

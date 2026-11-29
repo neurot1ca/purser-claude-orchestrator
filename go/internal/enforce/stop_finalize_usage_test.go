@@ -175,10 +175,12 @@ func TestStopFinalizeP130PythonFiles(t *testing.T) {
 			}
 			if c.Name == "persist-failure" {
 				events := filepath.Join(root, "telemetry", "events")
-				if err := os.MkdirAll(events, 0700); err != nil {
+				month := time.Now().UTC().Format("2006-01")
+				monthDir := filepath.Join(events, month)
+				if err := os.MkdirAll(monthDir, 0700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Mkdir(filepath.Join(events, ".append.lock"), 0700); err != nil {
+				if err := os.Mkdir(filepath.Join(monthDir, "session_"+session+".jsonl"), 0700); err != nil {
 					t.Fatal(err)
 				}
 			}

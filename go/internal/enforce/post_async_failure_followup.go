@@ -91,10 +91,8 @@ func PostToolUseFailureAsyncFollowup(event map[string]any, root string) map[stri
 }
 
 func asyncFailureInterrupted() map[string]any {
-	encoded, _ := canonicalJSON(map[string]any{"ambiguous_outcome": true,
-		"claude_review_mode": "FULL", "status": "ALREADY_CONSUMED_OR_INTERRUPTED"})
-	return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PostToolUse",
-		"updatedToolOutput": []any{map[string]any{"type": "text", "text": string(encoded)}}}}
+	return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PostToolUseFailure",
+		"additionalContext": "The async result was already consumed or interrupted; the outcome is ambiguous and FULL Claude review is required."}}
 }
 
 func asyncFailureCleanupConsumed(root string, index, pending map[string]any, event map[string]any) {

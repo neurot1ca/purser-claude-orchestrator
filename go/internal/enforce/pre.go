@@ -57,7 +57,7 @@ func Pre(event map[string]any, root string) (response map[string]any, failure er
 			}
 			candidates := make([]editCandidate, 0, len(targets))
 			for _, target := range targets {
-				candidates = append(candidates, editCandidate{path: target, requiresGit: true})
+				candidates = append(candidates, editCandidate{path: target})
 			}
 			return editDelegationTargets(event, root, candidates)
 		}
@@ -96,7 +96,7 @@ func Pre(event map[string]any, root string) (response map[string]any, failure er
 }
 
 func recordDeniedStart(event map[string]any, root string, response map[string]any) {
-	if !strings.HasSuffix(stringValue(event["tool_name"]), "__codex_start") ||
+	if !codexTools[stringValue(event["tool_name"])] ||
 		stringValue(mapValue(response["hookSpecificOutput"])["permissionDecision"]) != "deny" {
 		return
 	}
@@ -478,21 +478,7 @@ func bypassPath(root string, event map[string]any) string {
 }
 
 func writeDiagnostic(root string, event map[string]any, cause error) error {
-	path := filepath.Join(root, "diagnostics.jsonl")
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	data := append(diagnosticJSON(diagnostic(event, cause)), '\n')
-	_, writeErr := f.Write(data)
-	closeErr := f.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	return closeErr
+	return appendBoundedDiagnostic(root, diagnosticJSON(diagnostic(event, cause)))
 }
 
 func diagnostic(event map[string]any, cause error) map[string]any {

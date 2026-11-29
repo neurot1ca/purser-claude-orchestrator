@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"purser-hook/internal/testutil"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -91,7 +93,7 @@ func TestMechanicalShadowCompletionOracle(t *testing.T) {
 		timeout            time.Duration
 		ok                 bool
 	}{
-		{"success", "{\"type\":\"text\",\"part\":{\"text\":\"Changed parser to retain valid free candidates.\"}}\n{\"type\":\"step_finish\",\"part\":{\"reason\":\"stop\",\"tokens\":{\"input\":10,\"output\":4,\"total\":14}}}\n", "", time.Second, true},
+		{"success", "{\"type\":\"text\",\"part\":{\"text\":\"{\\\"verdict\\\":\\\"PASS\\\",\\\"changed_paths\\\":[]}\"}}\n{\"type\":\"step_finish\",\"part\":{\"reason\":\"stop\",\"tokens\":{\"input\":10,\"output\":4,\"total\":14}}}\n", "", time.Second, true},
 		{"worker failure", "{\"type\":\"step_finish\",\"part\":{\"reason\":\"error\",\"tokens\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}}\n", "7", time.Second, false},
 		{"timeout", "", "", 100 * time.Millisecond, false},
 	}
@@ -111,7 +113,7 @@ func TestMechanicalShadowCompletionOracle(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(root, "opencode", "candidates.json"), []byte(inventory), 0600)
 			shadows := filepath.Join(root, "projects", project, "opencode_shadows")
 			_ = os.MkdirAll(shadows, 0700)
-			job := mechanicalShadowRecord{Model: "shadow", Prompt: "fixture prompt", Repository: repo, Scratch: scratch, AcceptedReport: "Changed parser to retain valid free candidates.", ProjectKey: project, StateRoot: root}
+			job := mechanicalShadowRecord{Model: "shadow", Prompt: "fixture prompt", Repository: repo, Scratch: scratch, AcceptedOutcome: `{"verdict":"PASS","changed_paths":[]}`, ProjectKey: project, StateRoot: root}
 			raw, _ := json.Marshal(job)
 			jobPath := filepath.Join(shadows, "fixture.json")
 			_ = os.WriteFile(jobPath, raw, 0600)
@@ -155,7 +157,7 @@ func TestRecoverStaleMechanicalShadow(t *testing.T) {
 			t.Fatalf("stale artifact remains: %s", p)
 		}
 	}
-	_ = os.WriteFile(lock, []byte("1"), 0600)
+	_ = os.WriteFile(lock, []byte(strconv.Itoa(os.Getpid())), 0600)
 	if ok, e := recoverStaleMechanicalShadow(s, time.Now()); e != nil || ok {
 		t.Fatalf("live recovery=%v,%v", ok, e)
 	}
@@ -170,6 +172,12 @@ func shadowFixture(t *testing.T) (string, string) {
 	}
 	if err := os.WriteFile(filepath.Join(repo, "input.txt"), []byte("repository-input"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "--quiet"}, {"add", "input.txt"}} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
 	}
 	return repo, filepath.Join(base, "scratch")
 }

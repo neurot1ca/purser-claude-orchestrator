@@ -73,19 +73,7 @@ func failureInternalResponse(root string, event, pending map[string]any, cause e
 }
 
 func writeFailureDiagnostic(root string, diagnostic map[string]any) error {
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(filepath.Join(root, "diagnostics.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	_, writeErr := f.Write(append(diagnosticJSON(diagnostic), '\n'))
-	closeErr := f.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	return closeErr
+	return appendBoundedDiagnostic(root, diagnosticJSON(diagnostic))
 }
 
 // WriteFailureDiagnostic appends a diagnostic using the shared JSONL format.

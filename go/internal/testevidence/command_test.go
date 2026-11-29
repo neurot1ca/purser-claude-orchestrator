@@ -1,6 +1,9 @@
 package testevidence
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestLimitRetainsUnknown(t *testing.T) {
 	runs := []map[string]any{{"command": "go test ./unknown", "exit_code": nil}}
@@ -13,13 +16,24 @@ func TestLimitRetainsUnknown(t *testing.T) {
 	}
 }
 
-func TestExitCodeReflectsTestRunner(t *testing.T) {
+func TestEvidenceExitCodeReflectsTestRunner(t *testing.T) {
 	for _, tc := range []struct {
 		command string
 		code    any
 		want    any
 	}{
 		{`go test ./...`, float64(0), 0},
+		{`go test ./... 2>&1`, float64(0), 0},
+		{`go test ./... >&2`, float64(0), 0},
+		{`pwsh -Command "go test ./... *>&1"`, float64(0), 0},
+		{`go test ./... > result.txt`, float64(0), nil},
+		{`go test ./...`, int(0), 0},
+		{`go test ./...`, int64(0), 0},
+		{`go test ./...`, json.Number("0"), 0},
+		{`go test ./...`, json.Number("0.5"), nil},
+		{`go test ./... && gofmt -w a.go`, float64(0), nil},
+		{`go test ./... && sed -i s/old/new/ a.go`, float64(0), nil},
+		{`go test ./... && python -c "open('a.py','w').write('x')"`, float64(0), nil},
 		{`gofmt -w a.go; go test ./x`, float64(0), 0},
 		{`pwsh -Command "gofmt -w a.go; go test ./x"`, float64(0), 0},
 		{`gofmt -w a.go && go test ./x`, float64(0), 0},
@@ -85,5 +99,17 @@ func TestExitCodeReflectsTestRunner(t *testing.T) {
 	}
 	if target, code := ExitCode(`echo "note; go test ./..."`, float64(0)); target != "" || code != nil {
 		t.Fatalf("quoted test text became evidence: %q, %v", target, code)
+	}
+	for _, command := range []string{
+		`go test -c ./...`, `go test -list .`, `pytest --collect-only`, `pytest --version`,
+	} {
+		if target := Target(command); target != "" {
+			t.Errorf("non-running command recognized as test evidence: %q", target)
+		}
+	}
+	for _, command := range []string{`vitest run`, `jest`, `bun test`, `python -m unittest`} {
+		if target := Target(command); target == "" {
+			t.Errorf("test command not recognized: %q", command)
+		}
 	}
 }

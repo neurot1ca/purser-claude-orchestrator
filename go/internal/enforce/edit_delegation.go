@@ -2,6 +2,7 @@ package enforce
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -99,7 +100,7 @@ func editDelegation(event map[string]any, state string) (response map[string]any
 }
 
 func editSourcePath(name string) bool {
-	return strings.Contains(" "+editSourceExtensions+" ", " "+filepath.Ext(name)+" ")
+	return strings.Contains(" "+editSourceExtensions+" ", " "+strings.ToLower(filepath.Ext(name))+" ")
 }
 
 func editDelegationTargets(event map[string]any, state string, candidates []editCandidate) (response map[string]any, err error) {
@@ -308,9 +309,13 @@ func editRecovery(ctx context.Context, state, project, session string) (bool, er
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		index, err := readAsyncObject(filepath.Join(state, "async_jobs", entry.Name()))
+		data, err := os.ReadFile(filepath.Join(state, "async_jobs", entry.Name()))
 		if err != nil {
 			return false, err
+		}
+		var index map[string]any
+		if err := json.Unmarshal(data, &index); err != nil || index == nil {
+			continue
 		}
 		if index["project_key"] != project || index["session_id"] != session {
 			continue

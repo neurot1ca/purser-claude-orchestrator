@@ -36,9 +36,6 @@ func shellEditTargets(tool, command string) (targets []string, trivial bool) {
 		targets = append(targets, path)
 	}
 	addAtCwd := func(path string) {
-		if !filepath.IsAbs(shellPath(path)) && !cwdKnown {
-			return
-		}
 		add(shellJoin(cwd, path))
 	}
 	trivialCount := 0
@@ -71,11 +68,11 @@ func shellEditTargets(tool, command string) (targets []string, trivial bool) {
 			}
 			continue
 		}
-		if strings.EqualFold(words[0], "git") {
-			continue
-		}
 		lower := strings.ToLower(words[0])
-		if tool == "Bash" && (lower == "sed" || lower == "perl") {
+		if strings.EqualFold(words[0], "git") && len(words) > 1 && strings.EqualFold(words[1], "apply") {
+			addAtCwd(".git-apply.go")
+		}
+		if lower == "sed" || lower == "perl" {
 			inplace := false
 			for i := 1; i < len(words) && strings.HasPrefix(words[i], "-"); i++ {
 				o := words[i]
@@ -107,7 +104,7 @@ func shellEditTargets(tool, command string) (targets []string, trivial bool) {
 				}
 			}
 		}
-		if tool == "Bash" && (lower == "python" || lower == "python3" || lower == "py" || lower == "node") {
+		if lower == "python" || lower == "python3" || lower == "py" || lower == "node" {
 			script := ""
 			for i, w := range words {
 				if (w == "-c" || w == "-e") && i+1 < len(words) {
@@ -121,7 +118,7 @@ func shellEditTargets(tool, command string) (targets []string, trivial bool) {
 			addScriptTargets(script, addAtCwd)
 		}
 		if tool == "PowerShell" || tool == "Bash" {
-			if strings.EqualFold(words[0], "Set-Content") || strings.EqualFold(words[0], "Add-Content") || strings.EqualFold(words[0], "Out-File") {
+			if strings.EqualFold(words[0], "Set-Content") || strings.EqualFold(words[0], "Add-Content") || strings.EqualFold(words[0], "Out-File") || tool == "PowerShell" && (lower == "sc" || lower == "ac") {
 				path := shellParameter(words, "-Path", "-FilePath", "-LiteralPath")
 				if path == "" && len(words) > 1 && !strings.HasPrefix(words[1], "-") {
 					path = words[1]
@@ -132,18 +129,19 @@ func shellEditTargets(tool, command string) (targets []string, trivial bool) {
 				addAtCwd(match[2])
 			}
 		}
-		if tool == "Bash" {
-			if lower == "tee" {
-				for _, w := range words[1:] {
-					if w == "-a" || strings.HasPrefix(w, "-") {
-						continue
-					}
-					addAtCwd(w)
+		if lower == "tee" {
+			for _, w := range words[1:] {
+				if w == "-a" || strings.HasPrefix(w, "-") {
+					continue
 				}
+				addAtCwd(w)
 			}
 		}
 		for _, path := range shellRedirections(segment) {
 			addAtCwd(path)
+		}
+		if strings.EqualFold(words[0], "git") {
+			continue
 		}
 	}
 	if trivialCount > 1 {
@@ -249,7 +247,7 @@ func splitShell(s string) []string {
 			quote = r
 			continue
 		}
-		if r == ';' || r == '\n' || r == '|' || r == '&' {
+		if r == ';' || r == '\n' || r == '|' || r == '&' && (i+1 >= len(s) || s[i+1] != '>') {
 			if i > 0 && s[i-1] == byte(r) && (r == '|' || r == '&') {
 				continue
 			}
@@ -435,7 +433,7 @@ func shellRedirections(segment string) []string {
 			q = rune(c)
 			continue
 		}
-		if c != '>' || i > 0 && (segment[i-1] == '2' || segment[i-1] == '&') {
+		if c != '>' || i > 0 && segment[i-1] == '2' {
 			continue
 		}
 		if i+1 < len(segment) && segment[i+1] == '&' {

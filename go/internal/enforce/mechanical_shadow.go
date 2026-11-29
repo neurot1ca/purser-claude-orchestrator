@@ -9,16 +9,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"purser-hook/internal/fsretry"
 	"purser-hook/internal/proc"
 )
 
 const mechanicalShadowTimeout = 45 * time.Second
 const mechanicalShadowLockMaxAge = mechanicalShadowTimeout + 600*time.Second
+const mechanicalShadowCopyMaxSize = 50 << 20
 
 // RunMechanicalShadowJob executes one detached mechanical shadow job.
 func RunMechanicalShadowJob(jobPath string) bool {
@@ -26,13 +27,13 @@ func RunMechanicalShadowJob(jobPath string) bool {
 }
 
 type mechanicalShadowRecord struct {
-	Model          string `json:"model"`
-	Prompt         string `json:"prompt"`
-	Repository     string `json:"repository"`
-	Scratch        string `json:"scratch"`
-	AcceptedReport string `json:"accepted_report"`
-	ProjectKey     string `json:"project_key"`
-	StateRoot      string `json:"state_root"`
+	Model           string `json:"model"`
+	Prompt          string `json:"prompt"`
+	Repository      string `json:"repository"`
+	Scratch         string `json:"scratch"`
+	AcceptedOutcome string `json:"accepted_outcome"`
+	ProjectKey      string `json:"project_key"`
+	StateRoot       string `json:"state_root"`
 }
 
 type mechanicalShadowJob struct {
@@ -48,8 +49,6 @@ type mechanicalShadowOutcome struct {
 	TimedOut bool
 }
 
-var mechanicalShadowWord = regexp.MustCompile(`[a-z0-9]+`)
-
 func runMechanicalShadowJob(ctx context.Context, jobPath, executable string, timeout time.Duration) bool {
 	var job mechanicalShadowRecord
 	data, err := os.ReadFile(jobPath)
@@ -60,7 +59,7 @@ func runMechanicalShadowJob(ctx context.Context, jobPath, executable string, tim
 	lock := filepath.Join(filepath.Dir(jobPath), "running.lock")
 	_ = os.WriteFile(lock, []byte(strconv.Itoa(os.Getpid())), 0600)
 	outcome, err := runMechanicalShadow(ctx, mechanicalShadowJob{Model: job.Model, Prompt: job.Prompt, Repository: job.Repository, Scratch: job.Scratch}, executable, timeout)
-	success, valid := mechanicalShadowSample(outcome, err, job.AcceptedReport)
+	success, valid := mechanicalShadowSample(outcome, err, job.AcceptedOutcome)
 	if valid {
 		_, _ = mechanicalShadowRecordSample(job.StateRoot, job.Model, success)
 		_ = recordMechanicalRaceSample(job.StateRoot, job.Model, success)
@@ -149,35 +148,32 @@ func mechanicalShadowReport(stdout string) (string, error) {
 }
 
 func mechanicalReportsAgree(candidate, accepted string) bool {
-	left, right := map[string]bool{}, map[string]bool{}
-	for _, word := range mechanicalShadowWord.FindAllString(strings.ToLower(candidate), -1) {
-		left[word] = true
+	var verdict func(string) (string, []string, bool)
+	verdict = func(raw string) (string, []string, bool) {
+		var value struct {
+			Verdict string   `json:"verdict"`
+			Paths   []string `json:"changed_paths"`
+		}
+		if json.Unmarshal([]byte(raw), &value) != nil || (value.Verdict != "PASS" && value.Verdict != "FAIL") {
+			return "", nil, false
+		}
+		return value.Verdict, value.Paths, true
 	}
-	for _, word := range mechanicalShadowWord.FindAllString(strings.ToLower(accepted), -1) {
-		right[word] = true
-	}
-	if len(left) == 0 || len(right) == 0 {
+	left, leftPaths, lok := verdict(candidate)
+	right, rightPaths, rok := verdict(accepted)
+	if !lok || !rok || left != right || len(leftPaths) != len(rightPaths) {
 		return false
 	}
-	intersection, union := 0, 0
-	for word := range left {
-		union++
-		if right[word] {
-			intersection++
-		}
-		if _, err := strconv.Atoi(word); err == nil && !right[word] {
+	seen := make(map[string]bool, len(leftPaths))
+	for _, path := range leftPaths {
+		seen[path] = true
+	}
+	for _, path := range rightPaths {
+		if !seen[path] {
 			return false
 		}
 	}
-	for word := range right {
-		if !left[word] {
-			union++
-		}
-		if _, err := strconv.Atoi(word); err == nil && !left[word] {
-			return false
-		}
-	}
-	return float64(intersection)/float64(union) >= .5
+	return true
 }
 
 func mechanicalShadowTokens(stdout string) map[string]any {
@@ -221,7 +217,10 @@ func recoverStaleMechanicalShadow(shadows string, now time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	stale := now.Sub(info.ModTime()) > mechanicalShadowLockMaxAge
+	pidBytes, readErr := os.ReadFile(lock)
+	pid, parseErr := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+	age := now.Sub(info.ModTime())
+	stale := age > mechanicalShadowLockMaxAge || age > 30*time.Second && readErr == nil && parseErr == nil && !mechanicalShadowPIDAlive(pid)
 	if !stale {
 		return false, nil
 	}
@@ -307,47 +306,51 @@ func runMechanicalShadow(ctx context.Context, job mechanicalShadowJob, executabl
 }
 
 func copyMechanicalShadow(source, scratch string) error {
-	ignored := map[string]bool{".git": true, "node_modules": true, ".venv": true, "venv": true, "__pycache__": true}
-	return filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	output, err := proc.Hide(exec.Command("git", "-C", source, "ls-files", "-z")).Output()
+	if err != nil {
+		return err
+	}
+	files := strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
+	type shadowFile struct {
+		source, destination string
+		mode                os.FileMode
+	}
+	tracked := make([]shadowFile, 0, len(files))
+	total := int64(0)
+	for _, name := range files {
+		if name == "" {
+			continue
 		}
-		if path == source {
-			return nil
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if ignored[entry.Name()] {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, err := filepath.Rel(source, path)
+		path := filepath.Join(source, filepath.FromSlash(name))
+		info, err := os.Lstat(path)
 		if err != nil {
 			return err
 		}
-		destination := filepath.Join(scratch, rel)
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return os.Mkdir(destination, info.Mode().Perm())
+		if info.Mode()&os.ModeSymlink != 0 {
+			continue
 		}
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("unsupported mechanical shadow input: %s", rel)
+			return fmt.Errorf("unsupported mechanical shadow input: %s", name)
 		}
-		data, err := os.ReadFile(path)
+		total += info.Size()
+		if total > mechanicalShadowCopyMaxSize {
+			return fmt.Errorf("mechanical shadow input exceeds %d bytes", mechanicalShadowCopyMaxSize)
+		}
+		tracked = append(tracked, shadowFile{path, filepath.Join(scratch, filepath.FromSlash(name)), info.Mode().Perm()})
+	}
+	for _, file := range tracked {
+		data, err := os.ReadFile(file.source)
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(destination, data, info.Mode().Perm())
-	})
+		if err = os.MkdirAll(filepath.Dir(file.destination), 0700); err != nil {
+			return err
+		}
+		if err = fsretry.Retry(func() error { return os.WriteFile(file.destination, data, file.mode) }, 2*time.Second); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func pathsOverlap(a, b string) bool {

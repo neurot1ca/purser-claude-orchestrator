@@ -2,6 +2,7 @@ package enforce
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -100,10 +101,6 @@ func buildPostAuditReceipt(bundle map[string]any, taskID string) map[string]any 
 	if !ok || len(paths) == 0 {
 		return nil
 	}
-	quoted := make([]string, 0, len(paths))
-	for _, path := range paths {
-		quoted = append(quoted, `"`+path+`"`)
-	}
 	if taskID == "" {
 		taskID = "task"
 	}
@@ -112,8 +109,30 @@ func buildPostAuditReceipt(bundle map[string]any, taskID string) map[string]any 
 		"model": bundle["model"], "effort": bundle["effort"],
 		"reviewer1_verdict":  firstPostValue(bundle["reviewer1_result"], bundle["reviewer1_skipped_reason"]),
 		"validation_summary": fmt.Sprintf("validation=%v, delta=%vL/%vF", postDefault(bundle["validation"], "UNKNOWN"), postDefault(bundle["delta_lines"], 0), postDefault(bundle["delta_files"], 0)),
-		"commit_command":     fmt.Sprintf("git add %s && git commit -m \"feat(%s): implement changes\"", strings.Join(quoted, " "), taskID),
+		"commit_command":     postCommitCommand(paths, "feat("+taskID+"): implement changes"),
 	}
+}
+
+func postCommitCommand(paths []string, message string) string {
+	quote := func(value string) string {
+		if runtime.GOOS == "windows" {
+			return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+		}
+		return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+	}
+	quoted := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if runtime.GOOS == "windows" {
+			path = strings.ReplaceAll(path, `\`, "/")
+		}
+		quoted = append(quoted, quote(path))
+	}
+	add := "git add -- " + strings.Join(quoted, " ")
+	commit := "git commit -m " + quote(message)
+	if runtime.GOOS == "windows" {
+		return add + "; if ($LASTEXITCODE -eq 0) { " + commit + " }"
+	}
+	return add + " && " + commit
 }
 
 func firstPostValue(primary, fallback any) any {

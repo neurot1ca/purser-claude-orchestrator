@@ -318,6 +318,19 @@ func TestPostStartKeepsDeadUnconfirmedJobOwnedAndReleasesLease(t *testing.T) {
 	}
 }
 
+func TestPostStartFailureUsesConfiguredOutputField(t *testing.T) {
+	event := map[string]any{"hook_event_name": "PostToolUse", "tool_name": "mcp__codex-main__codex_start",
+		"tool_use_id": "missing-start", "session_id": "missing-start-session", "post_tool_output_field": "updatedMCPToolOutput"}
+	response, err := postStart(event, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := mapValue(response["hookSpecificOutput"])
+	if output["updatedMCPToolOutput"] == nil || output["updatedToolOutput"] != nil {
+		t.Fatalf("start failure ignored configured field: %#v", response)
+	}
+}
+
 func TestPostStartReleasesFailedPidlessLaunchLeaseForRetry(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")

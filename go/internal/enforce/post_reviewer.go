@@ -394,7 +394,7 @@ func reviewerValidationSummary(bundle map[string]any) string {
 		evidence = entries
 	}
 	if len(evidence) > 4 {
-		evidence = evidence[:4]
+		evidence = evidence[len(evidence)-4:]
 	}
 	if len(evidence) == 0 {
 		return result

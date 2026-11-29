@@ -1,12 +1,14 @@
 package testevidence
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 )
 
 var shellFlag = regexp.MustCompile(`(?i)\s(?:-command|-lc|-c|/c)\s+`)
 var exitOnFailureGuard = regexp.MustCompile(`(?i)^\s*if\s*\(\s*\$LASTEXITCODE\s+-ne\s+0\s*\)\s*\{\s*exit\s+\$LASTEXITCODE\s*\}\s*$`)
+var pythonWrite = regexp.MustCompile(`(?i)(?:\.write(?:_text|_bytes)?\s*\(|\bopen\s*\([^)]*,\s*['"][wa])`)
 
 // Limit preserves an unknown status when bounding the evidence to six runs.
 func Limit(runs []map[string]any) []map[string]any {
@@ -75,8 +77,24 @@ func ExitCode(command string, raw any) (string, any) {
 	if target == "" {
 		return "", nil
 	}
-	code, ok := raw.(float64)
-	if !ok || code != float64(int(code)) {
+	var code int64
+	switch value := raw.(type) {
+	case float64:
+		if value != float64(int64(value)) {
+			return target, nil
+		}
+		code = int64(value)
+	case int:
+		code = int64(value)
+	case int64:
+		code = value
+	case json.Number:
+		var err error
+		code, err = value.Int64()
+		if err != nil {
+			return target, nil
+		}
+	default:
 		return target, nil
 	}
 	if code != 0 {
@@ -120,6 +138,7 @@ func ExitCode(command string, raw any) (string, any) {
 }
 
 func shellSegments(command string) ([]string, []string, bool) {
+	command = stripDuplicationRedirects(command)
 	var segments []string
 	var separators []string
 	var quote rune
@@ -170,6 +189,87 @@ func shellSegments(command string) ([]string, []string, bool) {
 	return append(segments, command[start:]), separators, reliable && quote == 0
 }
 
+func stripDuplicationRedirects(command string) string {
+	var result strings.Builder
+	var quote rune
+	for i := 0; i < len(command); {
+		r := rune(command[i])
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			}
+			result.WriteByte(command[i])
+			i++
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			result.WriteByte(command[i])
+			i++
+			continue
+		}
+		redirect := ""
+		for _, candidate := range []string{"2>&1", ">&2", "*>&1"} {
+			if strings.HasPrefix(command[i:], candidate) {
+				redirect = candidate
+				break
+			}
+		}
+		if redirect != "" {
+			result.WriteByte(' ')
+			i += len(redirect)
+			continue
+		}
+		result.WriteByte(command[i])
+		i++
+	}
+	return result.String()
+}
+
+// IsEditCommand reports whether any shell segment can edit files.
+func IsEditCommand(command string) bool {
+	segments, _, _ := shellSegments(unwrap(command))
+	for _, segment := range segments {
+		if isEditCommand(shellWords(segment)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isEditCommand(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	cmd := strings.ToLower(words[0])
+	if i := strings.LastIndexAny(cmd, `/\\`); i >= 0 {
+		cmd = cmd[i+1:]
+	}
+	cmd = strings.TrimSuffix(cmd, ".exe")
+	if cmd == "gofmt" || cmd == "goimports" {
+		for _, word := range words[1:] {
+			if word == "-w" {
+				return true
+			}
+		}
+	}
+	if cmd == "sed" || cmd == "perl" {
+		for _, word := range words[1:] {
+			if strings.HasPrefix(word, "-") && (strings.Contains(word[1:], "i") || strings.HasPrefix(word, "--in-place")) {
+				return true
+			}
+		}
+	}
+	if cmd == "python" || cmd == "python3" || cmd == "py" {
+		for i, word := range words[1:] {
+			if word == "-c" && i+2 <= len(words[1:]) {
+				return pythonWrite.MatchString(strings.Join(words[i+2:], " "))
+			}
+		}
+	}
+	return false
+}
+
 // Target returns the test-runner command within a shell invocation.
 func Target(command string) string {
 	words := shellWords(command)
@@ -203,14 +303,36 @@ func Target(command string) string {
 			continue
 		}
 		cmd := base(tokens[0])
-		if cmd == "go" && len(tokens) > 1 && tokens[1] == "test" ||
+		if cmd == "go" && len(tokens) > 1 && tokens[1] == "test" && !goTestNonRun(tokens[2:]) ||
 			cmd == "pytest" || cmd == "uv" && len(tokens) > 2 && tokens[1] == "run" && base(tokens[2]) == "pytest" ||
 			(cmd == "npm" || cmd == "pnpm" || cmd == "yarn" || cmd == "cargo") && len(tokens) > 1 && tokens[1] == "test" ||
-			(cmd == "python" || cmd == "python3" || cmd == "py") && len(tokens) > 2 && tokens[1] == "-m" && tokens[2] == "pytest" {
+			cmd == "vitest" || cmd == "jest" || cmd == "bun" && len(tokens) > 1 && tokens[1] == "test" ||
+			(cmd == "python" || cmd == "python3" || cmd == "py") && len(tokens) > 2 && tokens[1] == "-m" && (tokens[2] == "pytest" || tokens[2] == "unittest") {
+			if (cmd == "pytest" || cmd == "uv" && len(tokens) > 2 && base(tokens[2]) == "pytest" || (cmd == "python" || cmd == "python3" || cmd == "py") && len(tokens) > 2 && tokens[1] == "-m" && tokens[2] == "pytest") && pytestNonRun(tokens) {
+				continue
+			}
 			targets = append(targets, strings.Join(tokens, " "))
 		}
 	}
 	return strings.Join(targets, " && ")
+}
+
+func goTestNonRun(args []string) bool {
+	for i, arg := range args {
+		if arg == "-c" || arg == "-list" || strings.HasPrefix(arg, "-list=") || strings.HasPrefix(arg, "-list") && i+1 < len(args) {
+			return true
+		}
+	}
+	return false
+}
+
+func pytestNonRun(args []string) bool {
+	for _, arg := range args {
+		if arg == "--collect-only" || strings.HasPrefix(arg, "--collect-only=") || arg == "--version" || arg == "-V" {
+			return true
+		}
+	}
+	return false
 }
 
 func shellWords(command string) []string {

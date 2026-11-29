@@ -1658,6 +1658,8 @@ func persistObservation(root string, event map[string]any) (status string, retEr
 }
 
 const observationSpoolMergeLimit = 16
+const observationMergedMarkerRetention = 30 * 24 * time.Hour
+const observationDedupeTailBytes = 64 * 1024
 
 // mergeObservationSpool mirrors telemetry._merge_spool. The marker is created
 // before writes, as in Python; on recovery each destination is checked by
@@ -1674,6 +1676,17 @@ func mergeObservationSpool(root string) error {
 	merged := filepath.Join(spool, ".merged")
 	if err = os.MkdirAll(merged, 0700); err != nil {
 		return err
+	}
+	if markers, readErr := os.ReadDir(merged); readErr == nil {
+		cutoff := time.Now().Add(-observationMergedMarkerRetention)
+		for _, marker := range markers {
+			if marker.IsDir() {
+				continue
+			}
+			if info, statErr := marker.Info(); statErr == nil && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(merged, marker.Name())) // Best effort; Windows may transiently share-lock it.
+			}
+		}
 	}
 	count := 0
 	for _, entry := range entries {
@@ -1791,45 +1804,46 @@ func asString(value any) string {
 // identity before appending. A valid prior record also covers crash recovery
 // when its marker was persisted before the spool file was removed.
 func appendObservationOnce(path string, line []byte, eventID string) error {
-	data, err := os.ReadFile(path)
+	f, err := os.OpenFile(path, os.O_RDWR, 0600)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if err == nil {
-		if len(data) > 0 && data[len(data)-1] != '\n' {
-			lastLine := strings.LastIndexByte(string(data), '\n') + 1
+		defer f.Close()
+		info, statErr := f.Stat()
+		if statErr != nil {
+			return statErr
+		}
+		size := info.Size()
+		start := size - observationDedupeTailBytes
+		if start < 0 {
+			start = 0
+		}
+		data := make([]byte, size-start)
+		if _, err = f.ReadAt(data, start); err != nil && err != io.EOF {
+			return err
+		}
+		if size > 0 && data[len(data)-1] != '\n' {
+			// Torn-line repair is rare; read it in full to preserve the preceding records.
+			data, err = os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			lastLine := bytes.LastIndexByte(data, '\n') + 1
 			tail := data[lastLine:]
 			var prior map[string]any
 			if json.Unmarshal(tail, &prior) == nil && prior["event_id"] == eventID {
-				f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
-				if openErr != nil {
-					return openErr
+				if _, err = f.WriteAt([]byte{'\n'}, size); err != nil {
+					return err
 				}
-				if _, openErr = f.Write([]byte{'\n'}); openErr == nil {
-					openErr = f.Sync()
-				}
-				closeErr := f.Close()
-				if openErr != nil {
-					return openErr
-				}
-				if closeErr != nil {
-					return closeErr
-				}
-				return nil
+				return f.Sync()
 			}
-			f, openErr := os.OpenFile(path, os.O_WRONLY, 0600)
-			if openErr != nil {
-				return openErr
+			newSize := int64(lastLine)
+			if err = f.Truncate(newSize); err != nil {
+				return err
 			}
-			if openErr = f.Truncate(int64(lastLine)); openErr == nil {
-				openErr = f.Sync()
-			}
-			closeErr := f.Close()
-			if openErr != nil {
-				return openErr
-			}
-			if closeErr != nil {
-				return closeErr
+			if err = f.Sync(); err != nil {
+				return err
 			}
 			data = data[:lastLine]
 		}
@@ -2027,6 +2041,11 @@ func writeObservationHealthFallback(state, vault string) {
 }
 
 func updateObservationTask(root, taskID, projectKey string) error {
+	unlock, err := contextio.LockFile(filepath.Join(root, "events", ".append.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	indexOffset, consumedSpool, err := readObservationCursor(root, taskID, projectKey)
 	if err != nil {
 		return err

@@ -2,6 +2,7 @@ package enforce
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
@@ -30,6 +31,10 @@ import (
 var afterPreMetadata = func() {}
 var supportsPreCoderEffort = models.CodexSupportsEffort
 var planMilestoneTaskID = regexp.MustCompile(`^(.+)-m([0-9]+)of([0-9]+)$`)
+var runIgnoreCheck = func(ctx context.Context, command *exec.Cmd) ([]byte, error) {
+	proc.ConfigureNoWindow(command)
+	return proc.Hide(command).Output()
+}
 
 func init() {
 	observationFields["TELEMETRY_WARNING"] = fields("code")
@@ -941,10 +946,12 @@ func allScopeIgnored(repository string, scope []string) bool {
 		input.WriteString(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(item, `\`, "/"))))
 		input.WriteByte(0)
 	}
-	cmd := exec.Command("git", "check-ignore", "-z", "--stdin")
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	cmd := proc.Hide(exec.CommandContext(ctx, "git", "check-ignore", "-z", "--stdin"))
 	cmd.Dir = repository
 	cmd.Stdin = strings.NewReader(input.String())
-	output, err := proc.Hide(cmd).Output()
+	output, err := runIgnoreCheck(ctx, cmd)
 	if err != nil {
 		return false
 	}

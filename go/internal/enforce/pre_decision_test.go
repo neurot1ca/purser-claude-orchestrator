@@ -2,6 +2,7 @@ package enforce
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -41,6 +42,23 @@ func TestAppendPreCodeMapScopedExcerpt(t *testing.T) {
 				t.Fatalf("unexpected scoped prompt:\n%s", got)
 			}
 		})
+	}
+}
+
+func TestAllScopeIgnoredCheckHasTimeoutAndFailsSafe(t *testing.T) {
+	old := runIgnoreCheck
+	t.Cleanup(func() { runIgnoreCheck = old })
+	called := false
+	runIgnoreCheck = func(ctx context.Context, _ *exec.Cmd) ([]byte, error) {
+		called = true
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if allScopeIgnored(t.TempDir(), []string{"ignored.txt"}) {
+		t.Fatal("timed out ignore check was treated as ignored")
+	}
+	if !called {
+		t.Fatal("ignore check was not executed")
 	}
 }
 
