@@ -12,7 +12,6 @@ import (
 func tryLock(f *os.File) error          { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) }
 func lockBlocking(f *os.File) error     { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX) }
 func unlock(f *os.File) error           { return syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }
-func TryLock(f *os.File) error          { return tryLock(f) }
 func Unlock(f *os.File) error           { return unlock(f) }
 func retryableLockOpenError(error) bool { return false }
 func fileIdentity(_ string, info os.FileInfo) any {

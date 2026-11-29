@@ -7,7 +7,26 @@ import (
 	"strings"
 )
 
-var transcriptTaskResultID = regexp.MustCompile(`(?i)\btask\s+#([a-z0-9_-]+)\b`)
+var transcriptTaskResultID = regexp.MustCompile(`(?i)\btask\s+#?([a-z0-9_-]+)\b`)
+
+func transcriptTurnStart(records []map[string]any) int {
+	start := -1
+	for i, record := range records {
+		if genuineTranscriptUser(record) || record["type"] == "system" && record["subtype"] == "compact_boundary" {
+			start = i
+		}
+	}
+	return start
+}
+
+func fallbackAnchorShown(reply, model string) bool {
+	for _, line := range anchorLine.FindAllString(reply, -1) {
+		if strings.Contains(line, model) {
+			return true
+		}
+	}
+	return false
+}
 
 func openTranscriptTasks(records []map[string]any) []string {
 	type task struct{ title, status string }

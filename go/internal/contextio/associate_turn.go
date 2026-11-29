@@ -36,13 +36,10 @@ func AssociateTurn(stateRoot, sessionID string, taskID any, projectKey any) (ass
 			associated = false
 		}
 	}()
-	if info, _ := f.Stat(); info != nil && info.Size() == 0 {
-		_, _ = f.WriteAt([]byte("0"), 0)
-	}
 	deadline := time.Now().Add(50 * time.Millisecond)
 	acquired := false
 	for time.Now().Before(deadline) {
-		if tryLock(f) == nil {
+		if TryLock(f) == nil {
 			acquired = true
 			break
 		}

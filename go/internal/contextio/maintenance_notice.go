@@ -111,8 +111,8 @@ func queueMaintenanceNotice(statePath, repository, key, session string) {
 		old, _ := state["maintenance_pending"].(map[string]any)
 		text := formatMaintenanceNotice(notice)
 		delivered := old != nil && old["notice_file"] == path && old["text"] == text && old["delivered"] == true
-		state["maintenance_pending"] = map[string]any{"notice_file": path, "text": text, "evidence": evidence, "report_type": reportType, "blocked": false, "delivered": delivered}
-		_ = writeAdvisorState(statePath, state)
+		pending := map[string]any{"notice_file": path, "text": text, "evidence": evidence, "report_type": reportType, "blocked": false, "delivered": delivered}
+		_ = updateAdvisorState(statePath, session, func(latest map[string]any) { latest["maintenance_pending"] = pending })
 		return
 	}
 }

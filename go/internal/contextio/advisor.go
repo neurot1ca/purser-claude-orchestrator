@@ -30,14 +30,14 @@ func queueFallbackQuestionAtRoot(event map[string]any, repository, line, model s
 		return false
 	}
 	path := filepath.Join(root, "projects", repositoryProjectKey(repository), "telemetry", "compaction_advisor.json")
-	state := readAdvisorState(path, session)
-	old, _ := state["fallback_pending"].(map[string]any)
-	delivered := old != nil && old["line"] == line && old["model"] == model && old["delivered"] == true
-	state["fallback_pending"] = map[string]any{
-		"line": line, "project": repository, "model": model,
-		"blocked": false, "notice": notice, "delivered": delivered,
-	}
-	return writeAdvisorState(path, state) == nil
+	return updateAdvisorState(path, session, func(state map[string]any) {
+		old, _ := state["fallback_pending"].(map[string]any)
+		delivered := old != nil && old["line"] == line && old["model"] == model && old["delivered"] == true
+		state["fallback_pending"] = map[string]any{
+			"line": line, "project": repository, "model": model,
+			"blocked": false, "notice": notice, "delivered": delivered,
+		}
+	}) == nil
 }
 
 // QueueFallbackQuestion persists the question for SessionStart delivery.
@@ -68,10 +68,11 @@ func markFallbackAnswerable(project, session string) {
 }
 
 func promptRetryContext(path, session string) string {
-	state := readAdvisorState(path, session)
-	pending := state["codex_retry_pending"]
-	state["codex_retry_count"], state["codex_retry_pending"] = 0, false
-	_ = writeAdvisorState(path, state)
+	var pending any
+	_ = updateAdvisorState(path, session, func(latest map[string]any) {
+		pending = latest["codex_retry_pending"]
+		latest["codex_retry_count"], latest["codex_retry_pending"] = 0, false
+	})
 	if value, ok := pending.(string); ok && strings.TrimSpace(value) != "" {
 		return "Previous turn ended with an unfinished Purser step: " + value
 	}
@@ -99,12 +100,18 @@ func compactionAdviceWithRecords(event map[string]any, repository, statePath, se
 	}
 	context := transcriptUsageContext(records)
 	state := readAdvisorState(statePath, session)
+	baseline := cloneAdvisorState(state)
+	persistChanges := func() error {
+		err := writeAdvisorStateChanges(statePath, session, baseline, state)
+		baseline = cloneAdvisorState(state)
+		return err
+	}
 	if !settings.enabled {
 		return ""
 	}
 	if context < settings.threshold {
 		state["reminder_messages"], state["reminder_wasted_tokens"] = 0, 0
-		_ = writeAdvisorState(statePath, state)
+		_ = persistChanges()
 	}
 	if outcome, ok := state["compaction_outcome_pending"].(map[string]any); ok {
 		adviceTurn, turnOK := exactInteger(outcome["advice_turn"])
@@ -121,7 +128,7 @@ func compactionAdviceWithRecords(event map[string]any, repository, statePath, se
 			if notice, ok := state["notice_pending"].(map[string]any); ok && notice["notice_id"] == outcome["notice_id"] {
 				state["notice_pending"] = nil
 			}
-			_ = writeAdvisorState(statePath, state)
+			_ = persistChanges()
 		}
 	}
 	if pending, ok := state["notice_pending"].(map[string]any); ok && validNoticePending(pending) {
@@ -138,7 +145,7 @@ func compactionAdviceWithRecords(event map[string]any, repository, statePath, se
 	}
 	if context < settings.threshold {
 		state["last_suggested_context"] = 0
-		_ = writeAdvisorState(statePath, state)
+		_ = persistChanges()
 		return ""
 	}
 	last := number(state["last_suggested_context"])
@@ -168,11 +175,11 @@ func compactionAdviceWithRecords(event map[string]any, repository, statePath, se
 		return joinContext("Translate this reminder into the user's language, keeping the markdown exactly and the underline on every character of the translated word (markdown has no underline). Put it as the very last text of the turn after a `---` line:", fmt.Sprintf("> **%s: Tokens are leaking; not compacting has cost ~%dK tokens so far.**\n%s", word.String(), number(state["reminder_wasted_tokens"])/1000, compactionBlockquote(notice, true)))
 	}
 	if last != 0 && len(triggers) != 0 && context < last+settings.regrow {
-		_ = writeAdvisorState(statePath, state)
+		_ = persistChanges()
 		return reminder()
 	}
 	if len(triggers) == 0 {
-		_ = writeAdvisorState(statePath, state)
+		_ = persistChanges()
 		return reminder()
 	}
 	if err := updateAdvisorHandoff(repository, records, context, triggers); err != nil {
@@ -188,7 +195,7 @@ func compactionAdviceWithRecords(event map[string]any, repository, statePath, se
 		"triggers": triggers, "blocked": false, "notice_id": hex.EncodeToString(id),
 		"advice_written": false, "advice_turn": 0, "auto_compact": autoCompactModActive()}
 	state["last_suggested_context"], state["reminder_messages"], state["notice_pending"] = context, 0, notice
-	if writeAdvisorState(statePath, state) != nil {
+	if persistChanges() != nil {
 		return ""
 	}
 	return joinContext(compactionNoticeAdvice(notice, triggers))
@@ -196,22 +203,24 @@ func compactionAdviceWithRecords(event map[string]any, repository, statePath, se
 
 func recordAdviceWritten(path, session string) {
 	defer func() { _ = recover() }()
-	state := readAdvisorState(path, session)
-	notice, ok := state["notice_pending"].(map[string]any)
-	if !ok || notice["advice_written"] == true {
-		return
-	}
-	id, _ := notice["notice_id"].(string)
-	context, contextOK := exactInteger(notice["context"])
-	if !contextOK || !noticeIDPattern.MatchString(id) {
-		return
-	}
-	notice["advice_written"] = true
-	notice["advice_turn"] = number(state["context_prompt_count"]) + 1
-	outcome := map[string]any{"notice_id": id, "pre_context_tokens": context,
-		"advice_turn": notice["advice_turn"], "compaction_observed": false}
-	state["compaction_outcome_pending"] = outcome
-	if writeAdvisorState(path, state) == nil {
+	var outcome map[string]any
+	err := updateAdvisorState(path, session, func(state map[string]any) {
+		notice, ok := state["notice_pending"].(map[string]any)
+		if !ok || notice["advice_written"] == true {
+			return
+		}
+		id, _ := notice["notice_id"].(string)
+		context, contextOK := exactInteger(notice["context"])
+		if !contextOK || !noticeIDPattern.MatchString(id) {
+			return
+		}
+		notice["advice_written"] = true
+		notice["advice_turn"] = number(state["context_prompt_count"]) + 1
+		outcome = map[string]any{"notice_id": id, "pre_context_tokens": context,
+			"advice_turn": notice["advice_turn"], "compaction_observed": false}
+		state["compaction_outcome_pending"] = outcome
+	})
+	if err == nil && outcome != nil {
 		emitCompactionAdviceWritten(session, outcome)
 	}
 }
@@ -533,14 +542,11 @@ func emitCompactionAdviceWritten(session string, outcome map[string]any) {
 		return
 	}
 	defer func() { _ = lock.Close() }()
-	if info, _ := lock.Stat(); info != nil && info.Size() == 0 {
-		_, _ = lock.WriteAt([]byte("0"), 0)
-	}
 	data, err := json.Marshal(event)
 	if err != nil {
 		return
 	}
-	if tryLock(lock) != nil {
+	if TryLock(lock) != nil {
 		_ = writeJSONAtomically(filepath.Join(root, "spool", eventID+".json"), event)
 		return
 	}

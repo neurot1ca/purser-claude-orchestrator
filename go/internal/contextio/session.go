@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"sort"
@@ -119,7 +120,11 @@ func SessionStart(event map[string]any) []byte {
 		if languageInstruction(language) != "" {
 			state["language_injections"] = number(state["language_injections"]) + 1
 		}
-		_ = writeAdvisorState(statePath, state)
+		_ = updateAdvisorState(statePath, session, func(latest map[string]any) {
+			for _, field := range []string{"last_suggested_context", "reminder_messages", "reminder_wasted_tokens", "notice_pending", "compaction_outcome_pending", "version_pending", "leader_pending", "session_id", "last_context_language", "language_after_reset", "language_injections"} {
+				latest[field] = state[field]
+			}
+		})
 	}
 
 	additional := ""
@@ -177,8 +182,7 @@ func SessionStart(event map[string]any) []byte {
 	output += `}`
 	if validSession && statePath != "" {
 		if delivered != "" {
-			markLifecycleDelivered(state)
-			_ = writeAdvisorState(statePath, state)
+			_ = updateAdvisorState(statePath, session, func(latest map[string]any) { markLifecycleDelivered(latest, state) })
 		}
 	}
 	return []byte(output)
@@ -628,7 +632,7 @@ func compactAccuracyHint(root, key, language string) string {
 		return ""
 	}
 	defer func() { _ = lock.Close() }()
-	if tryLock(lock) != nil {
+	if TryLock(lock) != nil {
 		return ""
 	}
 	defer func() { _ = unlock(lock) }()
@@ -1314,14 +1318,11 @@ func emitCompactionOutcome(session string, outcome map[string]any) {
 		return
 	}
 	defer func() { _ = lock.Close() }()
-	if info, _ := lock.Stat(); info != nil && info.Size() == 0 {
-		_, _ = lock.WriteAt([]byte("0"), 0)
-	}
 	data, err := json.Marshal(event)
 	if err != nil {
 		return
 	}
-	if tryLock(lock) != nil {
+	if TryLock(lock) != nil {
 		_ = writeJSONAtomically(filepath.Join(events, "spool", eventID+".json"), event)
 		return
 	}
@@ -1414,6 +1415,50 @@ func ModelVersionGuidance(current, newVersion string) string {
 
 func writeAdvisorState(path string, state map[string]any) error {
 	return writeJSONAtomically(path, state)
+}
+
+// updateAdvisorState serializes a read-modify-write against the latest state,
+// so callers can change their fields without restoring stale values elsewhere.
+func updateAdvisorState(path, session string, update func(map[string]any)) error {
+	unlock, err := LockFile(path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unlock() }()
+	state := readAdvisorState(path, session)
+	update(state)
+	return writeJSONAtomically(path, state)
+}
+
+func writeAdvisorStateChanges(path, session string, before, after map[string]any) error {
+	before, after = cloneAdvisorState(before), cloneAdvisorState(after)
+	if before == nil || after == nil {
+		return errors.New("cannot normalize advisor state changes")
+	}
+	return updateAdvisorState(path, session, func(latest map[string]any) {
+		for key, value := range after {
+			if previous, exists := before[key]; !exists || !reflect.DeepEqual(previous, value) {
+				latest[key] = value
+			}
+		}
+		for key := range before {
+			if _, exists := after[key]; !exists {
+				delete(latest, key)
+			}
+		}
+	})
+}
+
+func cloneAdvisorState(state map[string]any) map[string]any {
+	data, err := json.Marshal(state)
+	if err != nil {
+		return nil
+	}
+	var clone map[string]any
+	if json.Unmarshal(data, &clone) != nil {
+		return nil
+	}
+	return clone
 }
 
 func writeModelNoticeState(path string, state map[string]any) error {
@@ -1511,7 +1556,9 @@ func queueMaintenanceConsent(statePath, root, key, session string, state map[str
 		"notice_file": consentPath, "text": text, "evidence": []string{"API"},
 		"report_type": "cleanup", "blocked": false, "delivered": delivered,
 	}
-	_ = writeAdvisorState(statePath, state)
+	_ = updateAdvisorState(statePath, session, func(latest map[string]any) {
+		latest["maintenance_pending"] = state["maintenance_pending"]
+	})
 }
 
 func maintenanceHasNoQuotaWindow() bool {
@@ -1640,10 +1687,15 @@ func lifecycleGuidance(state map[string]any) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func markLifecycleDelivered(state map[string]any) {
+func markLifecycleDelivered(state, selected map[string]any) {
 	for _, field := range []string{"maintenance_pending", "version_pending", "leader_pending", "fallback_pending"} {
 		pending, ok := state[field].(map[string]any)
 		if !ok || pending["delivered"] == true || pending["blocked"] == true {
+			continue
+		}
+		shown, shownErr := json.Marshal(selected[field])
+		current, currentErr := json.Marshal(pending)
+		if shownErr != nil || currentErr != nil || !bytes.Equal(shown, current) {
 			continue
 		}
 		if field == "leader_pending" && (!integer(pending["successes"]) || !integer(pending["sample_count"])) {

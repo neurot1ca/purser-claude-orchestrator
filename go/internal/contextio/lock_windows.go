@@ -46,8 +46,7 @@ func unlock(f *os.File) error {
 	return nil
 }
 
-func TryLock(f *os.File) error { return tryLock(f) }
-func Unlock(f *os.File) error  { return unlock(f) }
+func Unlock(f *os.File) error { return unlock(f) }
 
 func retryableLockOpenError(err error) bool {
 	return errors.Is(err, syscall.ERROR_ACCESS_DENIED) || errors.Is(err, syscall.Errno(32)) || errors.Is(err, syscall.Errno(33))

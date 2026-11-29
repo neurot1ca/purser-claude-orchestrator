@@ -42,12 +42,9 @@ func stopTurn(event map[string]any, processStart time.Time) {
 			_, _ = fmt.Fprintf(os.Stderr, "contextio: stop-turn lock close failed: %v\n", err)
 		}
 	}()
-	if info, _ := lock.Stat(); info != nil && info.Size() == 0 {
-		_, _ = lock.WriteAt([]byte("0"), 0)
-	}
 	deadline := time.Now().Add(50 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tryLock(lock) == nil {
+		if TryLock(lock) == nil {
 			defer func() {
 				if err := unlock(lock); err != nil {
 					_, _ = fmt.Fprintf(os.Stderr, "contextio: stop-turn lock unlock failed: %v\n", err)
@@ -212,10 +209,7 @@ func persistContextTurn(event map[string]any) (ok bool) {
 			ok = false
 		}
 	}()
-	if info, _ := lock.Stat(); info != nil && info.Size() == 0 {
-		_, _ = lock.WriteAt([]byte("0"), 0)
-	}
-	if tryLock(lock) != nil {
+	if TryLock(lock) != nil {
 		return false
 	}
 	defer func() {

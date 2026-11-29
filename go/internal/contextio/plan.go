@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const planSchemaVersion = 1
@@ -64,6 +65,8 @@ type PlanState struct {
 	ReadyMilestones     []ReadyMilestone `json:"ready_milestones,omitempty"`
 	Warnings            []string         `json:"warnings,omitempty"`
 	staleChecked        bool             `json:"-"`
+
+	LinkedJobBoundAt map[string]time.Time `json:"linked_job_bound_at,omitempty"`
 }
 
 type PlanMilestone struct {
@@ -124,13 +127,7 @@ func validatePlanRecord(state *PlanState) error {
 	if state.LinkedJob != "" && !containsPlanString(state.LinkedJobs, state.LinkedJob) {
 		state.LinkedJobs = append(state.LinkedJobs, state.LinkedJob)
 	}
-	if state.CurrentMilestone == 0 {
-		state.PendingNextAction = ""
-	} else if len(state.LinkedJobs) != 0 {
-		state.PendingNextAction = "apply"
-	} else {
-		state.PendingNextAction = "dispatch"
-	}
+	state.PendingNextAction = pendingAction(state)
 	if _, err := hex.DecodeString(state.ArtifactDigest); err != nil {
 		return errors.New("active plan record is malformed")
 	}
@@ -923,6 +920,12 @@ func BindPlanJob(root, repository, taskID, jobID string) (_ *PlanState, _ bool, 
 	if !containsPlanString(linked, jobID) {
 		linked = append(linked, jobID)
 	}
+	if state.LinkedJobBoundAt == nil {
+		state.LinkedJobBoundAt = make(map[string]time.Time)
+	}
+	if state.LinkedJobBoundAt[jobID].IsZero() {
+		state.LinkedJobBoundAt[jobID] = time.Now().UTC()
+	}
 	setLinkedJobs(state, linked)
 	state.PendingNextAction = "apply"
 	state.ReadyMilestones = readyMilestones(root, state, states)
@@ -1363,16 +1366,32 @@ func linkedJobs(state *PlanState) []string {
 func setLinkedJobs(state *PlanState, jobs []string) {
 	state.LinkedJobs = append([]string(nil), jobs...)
 	state.LinkedJob = ""
+	for jobID := range state.LinkedJobBoundAt {
+		if !containsPlanString(jobs, jobID) {
+			delete(state.LinkedJobBoundAt, jobID)
+		}
+	}
 }
 
 func pendingAction(state *PlanState) string {
 	if state.CurrentMilestone == 0 {
 		return ""
 	}
+	action := "dispatch"
 	if len(linkedJobs(state)) != 0 {
-		return "apply"
+		action = "apply"
 	}
-	return "dispatch"
+	for _, milestone := range state.Milestones {
+		n := milestoneNumber(milestone.ID)
+		if containsMilestone(state.CompletedMilestones, n) {
+			continue
+		}
+		switch milestone.ValidationState {
+		case "SKIPPED", "FAILED", "TIMEOUT":
+			action += fmt.Sprintf("; %s host validation %s needs attention: re-run host validation or re-dispatch this milestone; dependants require PASS", milestone.ID, milestone.ValidationState)
+		}
+	}
+	return action
 }
 
 func planDependenciesDone(state *PlanState, n int) bool {
@@ -1400,7 +1419,7 @@ func appliedMilestoneAwaitingValidation(state *PlanState, n int) bool {
 		}
 		for _, milestone := range state.Milestones {
 			if milestoneNumber(milestone.ID) == n {
-				return milestone.ValidationState != "PASS"
+				return milestone.ValidationState == "" || milestone.ValidationState == "PENDING" || milestone.ValidationState == "UNKNOWN" || milestone.ValidationState == "STALE" || milestone.ValidationState == "LAUNCH_ERROR" || milestone.ValidationState == "INTERRUPTED" || milestone.ValidationState == "SKIPPED"
 			}
 		}
 	}
@@ -1463,6 +1482,38 @@ func readyMilestones(root string, state *PlanState, states []*PlanState) []Ready
 		}
 	}
 	ready := []ReadyMilestone{}
+	entries, err := os.ReadDir(filepath.Join(root, "codex_exec_mcp", "jobs"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	activeJobs := make(map[int]bool)
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		file, err := os.Open(filepath.Join(root, "codex_exec_mcp", "jobs", entry.Name()))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil
+		}
+		data, err := io.ReadAll(io.LimitReader(file, (64<<10)+1))
+		_ = file.Close()
+		if err != nil {
+			return nil
+		}
+		var job map[string]any
+		if len(data) > 64<<10 || json.Unmarshal(data, &job) != nil || job["jobId"] != strings.TrimSuffix(entry.Name(), ".json") {
+			continue
+		}
+		task, _ := job["taskId"].(string)
+		milestone, matches := planTaskMilestone(state.TaskID, task)
+		status, _ := job["state"].(string)
+		if matches && job["discarded"] != true && job["applyState"] != "applied" && job["applyState"] != "superseded" && status != "SUPERSEDED" && (status == "QUEUED" || status == "RUNNING" || status == "SUCCEEDED" && !terminalPlanJob(job, status)) {
+			activeJobs[milestone] = true
+		}
+	}
 nextMilestone:
 	for _, n := range state.AcceptedMilestones {
 		if len(state.Milestones) == 0 && n != state.CurrentMilestone {
@@ -1497,37 +1548,7 @@ nextMilestone:
 		if runningLinkedJob(root, state, n) != "" {
 			continue
 		}
-		entries, err := os.ReadDir(filepath.Join(root, "codex_exec_mcp", "jobs"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		linked := false
-		for _, entry := range entries {
-			if filepath.Ext(entry.Name()) != ".json" {
-				continue
-			}
-			file, err := os.Open(filepath.Join(root, "codex_exec_mcp", "jobs", entry.Name()))
-			if err != nil {
-				return nil
-			}
-			data, err := io.ReadAll(io.LimitReader(file, (64<<10)+1))
-			_ = file.Close()
-			if err != nil {
-				return nil
-			}
-			var job map[string]any
-			if len(data) > 64<<10 || json.Unmarshal(data, &job) != nil || job["jobId"] != strings.TrimSuffix(entry.Name(), ".json") {
-				continue
-			}
-			task, _ := job["taskId"].(string)
-			milestone, matches := planTaskMilestone(state.TaskID, task)
-			status, _ := job["state"].(string)
-			if matches && milestone == n && job["discarded"] != true && job["applyState"] != "applied" && job["applyState"] != "superseded" && status != "SUPERSEDED" && (status == "QUEUED" || status == "RUNNING" || status == "SUCCEEDED" && !terminalPlanJob(job, status)) {
-				linked = true
-				break
-			}
-		}
-		if linked {
+		if activeJobs[n] {
 			continue
 		}
 		id := fmt.Sprintf("M%d", n)
@@ -1562,7 +1583,13 @@ func advanceAppliedMilestone(root string, state *PlanState, states []*PlanState)
 				break
 			}
 		}
-		validationPassed := len(state.Milestones) == 0 || !appliedMilestoneAwaitingValidation(state, n)
+		validationPassed := len(state.Milestones) == 0
+		for _, milestone := range state.Milestones {
+			if milestoneNumber(milestone.ID) == n && milestone.ValidationState == "PASS" {
+				validationPassed = true
+				break
+			}
+		}
 		if passed && validationPassed && !hasOpenLinkedJob(root, state, n) {
 			state.CompletedMilestones = append(state.CompletedMilestones, n)
 			if len(state.Milestones) == 0 {
@@ -1597,6 +1624,12 @@ func hasOpenLinkedJob(root string, state *PlanState, milestone int) bool {
 	for _, jobID := range linkedJobs(state) {
 		data, err := os.ReadFile(filepath.Join(root, "codex_exec_mcp", "jobs", jobID+".json"))
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				boundAt := state.LinkedJobBoundAt[jobID]
+				if !boundAt.IsZero() && time.Since(boundAt) > 10*time.Minute {
+					continue
+				}
+			}
 			return true
 		}
 		var job map[string]any

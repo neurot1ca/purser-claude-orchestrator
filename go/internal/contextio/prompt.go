@@ -65,8 +65,7 @@ func UserPromptSubmit(event map[string]any, processStart time.Time) []byte {
 			}
 			output := `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ` + jsonString(additional) + `}}`
 			if lifecycle != "" {
-				markLifecycleDelivered(state)
-				_ = writeAdvisorState(statePath, state)
+				_ = updateAdvisorState(statePath, session, func(latest map[string]any) { markLifecycleDelivered(latest, state) })
 			}
 			return []byte(output)
 		}
@@ -96,16 +95,14 @@ func freshSessionNudge(records []map[string]any, statePath, session string) (res
 	context := transcriptUsageContext(records)
 	if context < freshSessionNudgeTokens {
 		if state["fresh_session_nudged"] == true {
-			state["fresh_session_nudged"] = false
-			_ = writeAdvisorState(statePath, state)
+			_ = updateAdvisorState(statePath, session, func(latest map[string]any) { latest["fresh_session_nudged"] = false })
 		}
 		return ""
 	}
 	if state["fresh_session_nudged"] == true {
 		return ""
 	}
-	state["fresh_session_nudged"] = true
-	if writeAdvisorState(statePath, state) != nil {
+	if updateAdvisorState(statePath, session, func(latest map[string]any) { latest["fresh_session_nudged"] = true }) != nil {
 		return ""
 	}
 	return freshSessionNudgeText
@@ -167,12 +164,9 @@ func recordPromptTurn(event map[string]any, processStart time.Time) {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	if info, _ := f.Stat(); info != nil && info.Size() == 0 {
-		_, _ = f.WriteAt([]byte("0"), 0)
-	}
 	deadline := time.Now().Add(50 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tryLock(f) == nil {
+		if TryLock(f) == nil {
 			defer func() { _ = unlock(f) }()
 			turn, reason := loadTurn(journal)
 			if turn != nil {
@@ -202,7 +196,7 @@ func contextInjections(statePath, session, language string, planning, promptTurn
 		return "", false
 	}
 	defer func() { _ = lock.Close() }()
-	if tryLock(lock) != nil {
+	if TryLock(lock) != nil {
 		return "", false
 	}
 	defer func() { _ = unlock(lock) }()
@@ -227,7 +221,11 @@ func contextInjections(statePath, session, language string, planning, promptTurn
 	if injectPlan {
 		state["planning_injections"] = number(state["planning_injections"]) + 1
 	}
-	if writeAdvisorState(statePath, state) != nil {
+	if updateAdvisorState(statePath, session, func(latest map[string]any) {
+		for _, field := range []string{"context_prompt_count", "last_context_language", "language_after_reset", "language_injections", "planning_injections"} {
+			latest[field] = state[field]
+		}
+	}) != nil {
 		return instruction, false
 	}
 	return instruction, injectPlan

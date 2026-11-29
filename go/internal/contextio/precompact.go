@@ -413,7 +413,7 @@ func deliverPlanPointer(repository, statePath, session string, sessionStart bool
 		return ""
 	}
 	defer func() { _ = lock.Close() }()
-	if tryLock(lock) != nil {
+	if TryLock(lock) != nil {
 		return ""
 	}
 	defer func() { _ = unlock(lock) }()
@@ -421,16 +421,14 @@ func deliverPlanPointer(repository, statePath, session string, sessionStart bool
 	previous, _ := state["last_plan_pointer"].(string)
 	if pointer == "" {
 		if previous != "" {
-			delete(state, "last_plan_pointer")
-			_ = writeAdvisorState(statePath, state)
+			_ = updateAdvisorState(statePath, session, func(latest map[string]any) { delete(latest, "last_plan_pointer") })
 		}
 		return ""
 	}
 	if !sessionStart && pointer == previous {
 		return ""
 	}
-	state["last_plan_pointer"] = pointer
-	if writeAdvisorState(statePath, state) != nil {
+	if updateAdvisorState(statePath, session, func(latest map[string]any) { latest["last_plan_pointer"] = pointer }) != nil {
 		return ""
 	}
 	return pointer

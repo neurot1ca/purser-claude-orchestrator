@@ -39,6 +39,12 @@ func Stop(event map[string]any, started time.Time) []byte {
 	}
 	path := filepath.Join(stateRoot(), "projects", repositoryProjectKey(repository), "telemetry", "compaction_advisor.json")
 	state := readAdvisorState(path, session)
+	baseline := cloneAdvisorState(state)
+	persistChanges := func() error {
+		err := writeAdvisorStateChanges(path, session, baseline, state)
+		baseline = cloneAdvisorState(state)
+		return err
+	}
 	for _, field := range []string{"notice_pending", "maintenance_pending", "receipt_pending", "dispatch_pending", "version_pending", "leader_pending", "fallback_pending"} {
 		pending, ok := state[field].(map[string]any)
 		if !ok || !validStopPending(field, pending) {
@@ -46,12 +52,7 @@ func Stop(event map[string]any, started time.Time) []byte {
 		}
 	}
 	records := readTranscriptRecords(str(event["transcript_path"]))
-	latestUser := -1
-	for i, record := range records {
-		if genuineTranscriptUser(record) {
-			latestUser = i
-		}
-	}
+	latestUser := transcriptTurnStart(records)
 	var turn []string
 	for _, record := range records[latestUser+1:] {
 		if transcriptRecordType(record) == "assistant" {
@@ -143,25 +144,26 @@ func Stop(event map[string]any, started time.Time) []byte {
 			}
 		}
 	}
-	if pending, ok := state["fallback_pending"].(map[string]any); ok && len(anchorLine.FindAllString(joined, -1)) == 1 && strings.Contains(anchorLine.FindString(joined), str(pending["model"])) {
+	if pending, ok := state["fallback_pending"].(map[string]any); ok && fallbackAnchorShown(joined, str(pending["model"])) {
 		markFallbackShown(str(pending["project"]), session)
 		clear("fallback_pending")
 	}
 	if event["stop_hook_active"] == true {
 		if changed {
-			_ = writeAdvisorState(path, state)
+			_ = persistChanges()
 		}
 		return nil
 	}
 	var retryReason string
 	if latestUser >= 0 {
 		if changed {
-			_ = writeAdvisorState(path, state)
+			_ = persistChanges()
 		}
 		if !questionTurn {
 			retryReason = persistCodexRetry(path, session, codexRetryReason(records, latestUser, repository))
 		}
 		state = readAdvisorState(path, session)
+		baseline = cloneAdvisorState(state)
 	}
 	var reasons []string
 	kinds := map[string]bool{}
@@ -272,7 +274,7 @@ func Stop(event map[string]any, started time.Time) []byte {
 		kinds["todos"] = true
 	}
 	if changed || len(reasons) > 0 {
-		if writeAdvisorState(path, state) != nil {
+		if persistChanges() != nil {
 			return nil
 		}
 	}
@@ -476,10 +478,7 @@ func markBoardDisplayed(dispatch map[string]any, display string) {
 				if err != nil {
 					return
 				}
-				if info, _ := lock.Stat(); info != nil && info.Size() == 0 {
-					_, _ = lock.WriteAt([]byte("0"), 0)
-				}
-				if tryLock(lock) != nil {
+				if TryLock(lock) != nil {
 					_ = lock.Close()
 					return
 				}
@@ -596,10 +595,7 @@ func emitStopBlocked(session string, kinds []string, count int) {
 		return
 	}
 	defer func() { _ = lock.Close() }()
-	if info, _ := lock.Stat(); info != nil && info.Size() == 0 {
-		_, _ = lock.WriteAt([]byte("0"), 0)
-	}
-	if tryLock(lock) != nil {
+	if TryLock(lock) != nil {
 		return
 	}
 	defer func() { _ = unlock(lock) }()

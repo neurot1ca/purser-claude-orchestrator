@@ -199,13 +199,10 @@ func Read(event map[string]any, processStart time.Time) (resultErr error) {
 		return nil
 	}
 	defer func() { resultErr = errors.Join(resultErr, f.Close()) }()
-	if st, _ := f.Stat(); st != nil && st.Size() == 0 {
-		_, _ = f.WriteAt([]byte("0"), 0)
-	}
 	deadline := time.Now().Add(50 * time.Millisecond)
 	acquired := false
 	for time.Now().Before(deadline) {
-		if tryLock(f) == nil {
+		if TryLock(f) == nil {
 			acquired = true
 			break
 		}

@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -33,6 +34,9 @@ const (
 	MaxDistillPerRun = 512
 	MaxSourceIDs     = 16384
 )
+
+var safeJobID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var safeLearningTaskID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 type Source struct {
 	Path string
@@ -327,6 +331,9 @@ func ReadJobFacts(root string, job map[string]any) map[string]any {
 	taskID, _ := job["taskId"].(string)
 	jobID, _ := job["jobId"].(string)
 	result := map[string]any{"source_job_id": jobID, "task_id": taskID}
+	if !safeJobID.MatchString(jobID) {
+		return result
+	}
 	b, err := os.ReadFile(filepath.Join(root, "async_jobs", jobID+".json"))
 	var idx map[string]any
 	if err == nil && json.Unmarshal(b, &idx) == nil {
@@ -345,7 +352,7 @@ func ReadJobFacts(root string, job map[string]any) map[string]any {
 			}
 		}
 	}
-	if taskID == "" {
+	if !safeLearningTaskID.MatchString(taskID) || taskID == "." || taskID == ".." {
 		return result
 	}
 	project, _ := result["project_key"].(string)
@@ -430,10 +437,12 @@ func makeRecord(job, task map[string]any, stamp any) map[string]any {
 		review = "failed"
 	default:
 		switch strings.ToUpper(verdict) {
-		case "PASS", "PASSED", "APPROVED":
+		case "PASS", "PASSED", "APPROVED", "NO_MATERIAL_FINDING_IN_REVIEWED_SCOPE":
 			review = "passed"
-		case "FAIL", "FAILED", "REJECTED":
+		case "FAIL", "FAILED", "REJECTED", "CHANGES_REQUIRED":
 			review = "failed"
+		case "UNCERTAIN":
+			review = "uncertain"
 		}
 	}
 	duration := task["duration_ms"]
@@ -997,10 +1006,13 @@ func normalizeQuota(v any) any {
 	return out
 }
 func truncate(s string, n int) string {
-	if len(s) <= n {
+	if n <= 0 {
+		return ""
+	}
+	if len([]rune(s)) <= n {
 		return s
 	}
-	return s[:n]
+	return string([]rune(s)[:n])
 }
 func sortedKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))

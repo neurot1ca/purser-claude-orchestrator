@@ -16,6 +16,25 @@ func LockFileBlocking(path string) (func() error, error) {
 	return lockFile(path, true)
 }
 
+// TryLock acquires the lock and initializes its byte only after ownership is
+// established. Windows uses mandatory byte-range locks, so writing first can
+// fail with a lock violation while another process owns the file.
+func TryLock(f *os.File) error {
+	if err := tryLock(f); err != nil {
+		return err
+	}
+	if info, err := f.Stat(); err != nil {
+		_ = unlock(f)
+		return err
+	} else if info.Size() == 0 {
+		if _, err = f.WriteAt([]byte("0"), 0); err != nil {
+			_ = unlock(f)
+			return err
+		}
+	}
+	return nil
+}
+
 func lockFile(path string, blocking bool) (func() error, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
