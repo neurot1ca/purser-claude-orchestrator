@@ -217,6 +217,41 @@ func TestActiveUserJobsIgnoresOrphanQueuedRecord(t *testing.T) {
 	}
 }
 
+func TestActiveUserJobsTreatsUnreadableRecordAsBusy(t *testing.T) {
+	state, root := t.TempDir(), t.TempDir()
+	dir := filepath.Join(state, "codex_exec_mcp", "jobs")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "locked.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	active, known := activeUserJobsRead(state, root, "", func(string) ([]byte, error) {
+		return nil, os.ErrPermission
+	})
+	if !active || !known {
+		t.Fatalf("activeUserJobs = (%v, %v), want (true, true)", active, known)
+	}
+}
+
+func TestRunChecksMaintenanceSlotBeforePreparingPrompt(t *testing.T) {
+	state, root := t.TempDir(), t.TempDir()
+	release, err := contextio.AcquireMaintenanceSlot(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	prepared := false
+	runner := Runner{Jobs: &fakeJobs{}, CoderAgent: "codex", CoderModel: "fixture"}
+	_, err = runner.run(state, root, "cleanup", "prompt", func(prompt string) string {
+		prepared = true
+		return prompt
+	})
+	if err == nil || prepared {
+		t.Fatalf("run error=%v prompt prepared=%t; want slot rejection before preparation", err, prepared)
+	}
+}
+
 func TestActiveUserJobsKeepsRecentOrLiveRecord(t *testing.T) {
 	if os.Getenv("PURSER_MAINTENANCE_LIVE_HOST") == "1" {
 		time.Sleep(30 * time.Second)

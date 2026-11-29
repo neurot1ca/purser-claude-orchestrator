@@ -42,6 +42,39 @@ func TestCompactionAdvicePrecedesAutoCompactThreshold(t *testing.T) {
 	}
 }
 
+func TestAsyncCodexToolsReachHandoffAndTaskEnd(t *testing.T) {
+	task := "async-task"
+	records := []map[string]any{
+		{"type": "user", "message": map[string]any{"content": "delegate"}},
+		{"type": "assistant", "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_use", "id": "start", "name": "mcp__plugin_purser_codex-main__codex_start", "input": map[string]any{"prompt": "ORCH|task=" + task + "|phase=implementation"}},
+		}}},
+		{"type": "user", "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": "start", "content": `{"jobId":"job-1"}`},
+		}}},
+		{"type": "assistant", "message": map[string]any{"content": "queued"}},
+		{"type": "assistant", "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_use", "id": "result", "name": "mcp__codex-main__codex_result", "input": map[string]any{"jobId": "job-1"}},
+		}}},
+		{"type": "user", "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": "result", "content": `{"task_id":"` + task + `"}`},
+		}}},
+		{"type": "assistant", "message": map[string]any{"content": "done"}},
+	}
+	_, beforeResult := completedCodexTasks(records[:4])
+	if beforeResult[task] {
+		t.Fatal("codex_start was incorrectly treated as task completion")
+	}
+	latest, completed := completedCodexTasks(records)
+	if latest != task || !completed[task] || latestCodexTask(records) != task {
+		t.Fatalf("async task tracking = latest %q, completed %v", latest, completed)
+	}
+	_, calls := compactionTranscriptFacts(records)
+	if len(calls) != 2 || calls[0]["tool"] != "codex_start" || calls[1]["tool"] != "codex_result" {
+		t.Fatalf("async handoff calls = %#v", calls)
+	}
+}
+
 func TestRestoreHandoffFlagsNarrativeUnchangedSincePriorRestore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "purser-handoff.md")
 	content := "# Purser handoff\n## Goal\nOld narrative.\n## State\nCurrent mechanical state.\n## Decisions\nChoice.\n<!-- PURSER:STATE:START -->\nContext tokens: 200000\n<!-- PURSER:STATE:END -->\n"

@@ -227,6 +227,23 @@ func TestJobWorktreeCopiesEmbeddedRepositoryAsPlainFiles(t *testing.T) {
 	}
 }
 
+func TestCopyProfilePathResolvesRepositoryRootAliases(t *testing.T) {
+	root := t.TempDir()
+	writePatchTestFile(t, filepath.Join(root, "profile.txt"), []byte("profile"))
+	alias := filepath.Join(t.TempDir(), "repo-alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	worktree := t.TempDir()
+	if err := copyProfilePath(alias, worktree, "profile.txt"); err != nil {
+		t.Fatalf("copy through repository alias: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(worktree, "profile.txt"))
+	if err != nil || string(got) != "profile" {
+		t.Fatalf("copied profile = %q, %v", got, err)
+	}
+}
+
 func TestUntrackedSnapshotSkipsVanishedSources(t *testing.T) {
 	repo, worktree := initGitRepository(t), initGitRepository(t)
 	leaf := filepath.Join(repo, "Runtime", "tests", ".fixture-leaf", "a.txt")

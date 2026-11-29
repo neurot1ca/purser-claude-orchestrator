@@ -33,7 +33,7 @@ type transcriptMessage struct {
 	Nested          *struct {
 		Usage *transcriptUsage `json:"usage"`
 	} `json:"message"`
-	Content []struct{ Type, Text string }
+	Content json.RawMessage `json:"content"`
 }
 type transcriptEvent struct {
 	Type, Timestamp, Model, ID, RequestID string
@@ -60,8 +60,12 @@ func ExtractTranscript(record *Record) {
 		record.Usage = &Usage{Source: "transcript", Completeness: "unknown", UnknownReason: reason}
 	}
 	path, err := validatedTranscriptPath(*record)
-	if err != nil || time.Now().After(deadline) {
+	if err != nil {
 		unknown("transcript_unavailable")
+		return
+	}
+	if time.Now().After(deadline) {
+		unknown("transcript_timeout")
 		return
 	}
 	f, err := os.Open(path)
@@ -75,29 +79,42 @@ func ExtractTranscript(record *Record) {
 		return
 	}
 	if time.Now().After(deadline) {
-		unknown("transcript_deadline")
+		unknown("transcript_timeout")
 		return
 	}
-	r := bufio.NewReader(io.LimitReader(f, transcriptLimit+1))
+	r := bufio.NewReader(f)
 	seen := map[string][4]uint64{}
 	var sum [4]uint64
 	complete, partial, any := true, false, false
 	unknownReason := "transcript_incomplete"
-	size := 0
+	line := make([]byte, 0, 4096)
+	lineTooLong := false
 	var start, last time.Time
 	for {
 		if time.Now().After(deadline) {
 			partial = true
+			unknownReason = "transcript_timeout"
 			break
 		}
-		line, e := r.ReadString('\n')
-		size += len(line)
-		if size > transcriptLimit {
-			partial = true
-			break
+		fragment, e := r.ReadSlice('\n')
+		if !lineTooLong {
+			if len(line)+len(fragment) > transcriptLimit {
+				lineTooLong = true
+				line = line[:0]
+				partial = true
+			} else {
+				line = append(line, fragment...)
+			}
 		}
-		if strings.TrimSpace(line) != "" && !readTranscriptLine(record, strings.TrimSpace(line), seen, &sum, &complete, &any, &unknownReason, &start, &last) {
-			partial = true
+		if e != bufio.ErrBufferFull {
+			if !lineTooLong && strings.TrimSpace(string(line)) != "" && !readTranscriptLine(record, strings.TrimSpace(string(line)), seen, &sum, &complete, &any, &unknownReason, &start, &last) {
+				partial = true
+			}
+			line = line[:0]
+			lineTooLong = false
+		}
+		if e == bufio.ErrBufferFull {
+			continue
 		}
 		if e != nil {
 			if e != io.EOF {
@@ -105,6 +122,10 @@ func ExtractTranscript(record *Record) {
 			}
 			break
 		}
+	}
+	if time.Now().After(deadline) {
+		partial = true
+		unknownReason = "transcript_timeout"
 	}
 	if !start.IsZero() {
 		record.StartedAt = start.UTC().Format(time.RFC3339Nano)
@@ -206,9 +227,12 @@ func readTranscriptLine(r *Record, line string, seen map[string][4]uint64, sum *
 			}
 		}
 	}
-	for _, b := range m.Content {
-		if b.Type == "text" && b.Text != "" {
-			r.FinalExcerpt = safeExcerpt(b.Text)
+	var content []struct{ Type, Text string }
+	if json.Unmarshal(m.Content, &content) == nil {
+		for _, b := range content {
+			if b.Type == "text" && b.Text != "" {
+				r.FinalExcerpt = safeExcerpt(b.Text)
+			}
 		}
 	}
 	u := m.Usage
@@ -242,9 +266,19 @@ func readTranscriptLine(r *Record, line string, seen map[string][4]uint64, sum *
 		v[i] = *p
 	}
 	if old, ok := seen[id]; ok {
-		if old != v {
-			*complete = false
+		for i := range v {
+			if v[i] > old[i] {
+				delta := v[i] - old[i]
+				if delta > ^uint64(0)-sum[i] {
+					*complete = false
+					*unknownReason = "usage_overflow"
+					return true
+				}
+				sum[i] += delta
+				old[i] = v[i]
+			}
 		}
+		seen[id] = old
 	} else {
 		for i := range v {
 			if v[i] > ^uint64(0)-sum[i] {

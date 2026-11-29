@@ -129,6 +129,11 @@ func TestOpenCodeReadOnlyEnvironmentKeepsReportStream(t *testing.T) {
 	if !wantAgent {
 		t.Fatalf("read-only OpenCode argv missing named agent: %#v", command)
 	}
+	for _, arg := range command {
+		if arg == input.Prompt {
+			t.Fatalf("OpenCode prompt remained in argv: %#v", command)
+		}
+	}
 	environment := AgentCommandEnvironment(input)
 	if len(environment) != 1 || !strings.HasPrefix(environment[0], "OPENCODE_CONFIG_CONTENT=") {
 		t.Fatalf("read-only OpenCode environment = %#v", environment)
@@ -236,7 +241,7 @@ func TestClaudeWorkerCarriesEffortAndSuppressesNestedHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"claude", "--setting-sources", "", "--strict-mcp-config", "--permission-mode", "bypassPermissions", "--print", "--output-format", "json", "--model", "claude-sonnet-4-5", "--effort", "high", "--tools", "Read,Edit,Write,Glob,Grep,Bash", "--", "work"}
+	want := []string{"claude", "--setting-sources", "", "--strict-mcp-config", "--permission-mode", "bypassPermissions", "--print", "--output-format", "json", "--model", "claude-sonnet-4-5", "--effort", "high", "--tools", "Read,Edit,Write,Glob,Grep,Bash", "--"}
 	if !reflect.DeepEqual(command, want) {
 		t.Fatalf("Claude command argv mismatch\n got: %#v\nwant: %#v", command, want)
 	}
@@ -269,8 +274,19 @@ func TestAgyWorkerPromptRequestsForegroundCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := nonAgy[len(nonAgy)-1]; got != "work" {
-		t.Fatalf("non-agy prompt changed: %q", got)
+	for _, arg := range nonAgy {
+		if arg == "work" {
+			t.Fatalf("Claude prompt remained in argv: %#v", nonAgy)
+		}
+	}
+}
+
+func TestWindowsCommandLineLengthIncludesQuotingAndUTF16(t *testing.T) {
+	if got := windowsCommandLineLength([]string{`C:\path with spaces\agy.exe`, "a\U0001f600"}); got != 34 {
+		t.Fatalf("Windows command-line length = %d, want 34", got)
+	}
+	if got := windowsCommandLineLength([]string{"agy", strings.Repeat("x", 32765)}); got <= 32767 {
+		t.Fatalf("oversized command line length = %d, want over 32767", got)
 	}
 }
 
@@ -280,7 +296,7 @@ func TestClaudeResearchIsReadOnlyAndAliasNoneOmitsEffort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"claude", "--setting-sources", "", "--restricted", "--safe-mode", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-chrome", "--print", "--output-format", "json", "--model", "opus", "--tools", "Read,Glob,Grep", "--", "plan"}
+	want := []string{"claude", "--setting-sources", "", "--restricted", "--safe-mode", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-chrome", "--print", "--output-format", "json", "--model", "opus", "--tools", "Read,Glob,Grep", "--"}
 	if !reflect.DeepEqual(command, want) {
 		t.Fatalf("Claude research argv mismatch\n got: %#v\nwant: %#v", command, want)
 	}

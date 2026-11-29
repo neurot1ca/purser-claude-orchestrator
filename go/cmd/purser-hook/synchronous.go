@@ -236,7 +236,7 @@ func runSynchronousContext(ctx context.Context, args map[string]any, name string
 		}
 	}
 	command.Dir = cwd
-	if agent == "codex" || agent == "cursor" {
+	if agent == "codex" || agent == "cursor" || agent == "claude" || agent == "opencode" {
 		command.Stdin = strings.NewReader(prompt)
 	}
 	var input, inputWriter *os.File

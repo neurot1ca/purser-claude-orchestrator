@@ -48,6 +48,9 @@ func GroupStopped(pid int) (bool, error) {
 		if procEntryVanished(err) {
 			continue
 		}
+		if procEntryPermissionDenied(err) {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
@@ -63,6 +66,10 @@ func GroupStopped(pid int) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+func procEntryPermissionDenied(err error) bool {
+	return errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)
 }
 
 func procEntryVanished(err error) bool {

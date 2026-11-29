@@ -392,7 +392,7 @@ func latestCodexTask(records []map[string]any) string {
 				continue
 			}
 			name, _ := block["name"].(string)
-			if name != "mcp__plugin_purser_codex-main__codex" && name != "mcp__plugin_purser_codex-main__codex-reply" {
+			if codexTranscriptTool(name) == "" {
 				continue
 			}
 			input, _ := block["input"].(map[string]any)
@@ -413,9 +413,10 @@ func completedCodexTasks(records []map[string]any) (string, map[string]bool) {
 		}
 	}
 	segment := records[latestUser+1:]
-	type toolUse struct{ id, task string }
+	type toolUse struct{ id, task, name, jobID string }
 	var uses []toolUse
 	results := map[string]int{}
+	resultData := map[string]map[string]any{}
 	for i, record := range segment {
 		for _, raw := range transcriptBlocks(record) {
 			block, ok := raw.(map[string]any)
@@ -425,7 +426,8 @@ func completedCodexTasks(records []map[string]any) (string, map[string]bool) {
 			if block["type"] == "tool_use" {
 				id := str(block["id"])
 				name := str(block["name"])
-				if id == "" || (name != "mcp__plugin_purser_codex-main__codex" && name != "mcp__plugin_purser_codex-main__codex-reply") {
+				tool := codexTranscriptTool(name)
+				if id == "" || tool == "" {
 					continue
 				}
 				input, _ := block["input"].(map[string]any)
@@ -433,25 +435,40 @@ func completedCodexTasks(records []map[string]any) (string, map[string]bool) {
 				if match := advisorTask.FindStringSubmatch(str(input["prompt"])); len(match) == 2 {
 					task = match[1]
 				}
-				uses = append(uses, toolUse{id, task})
+				uses = append(uses, toolUse{id: id, task: task, name: tool, jobID: str(input["jobId"])})
 			} else if block["type"] == "tool_result" && str(block["tool_use_id"]) != "" {
-				results[str(block["tool_use_id"])] = i
+				id := str(block["tool_use_id"])
+				results[id] = i
+				resultData[id] = extractResultJSON(block["content"])
 			}
 		}
 	}
 	latest := ""
 	completed := map[string]bool{}
+	jobTasks := map[string]string{}
 	for _, use := range uses {
-		if use.task != "" {
-			latest = use.task
+		if use.name == "codex_start" && use.task != "" {
+			jobID, _ := resultData[use.id]["jobId"].(string)
+			if jobID != "" {
+				jobTasks[jobID] = use.task
+			}
+		}
+	}
+	for _, use := range uses {
+		task := use.task
+		if use.name == "codex_result" && task == "" {
+			task = jobTasks[use.jobID]
+		}
+		if task != "" {
+			latest = task
 		}
 		result, ok := results[use.id]
-		if !ok || use.task == "" {
+		if !ok || task == "" || use.name == "codex_start" {
 			continue
 		}
 		for _, record := range segment[result+1:] {
 			if transcriptRecordType(record) == "assistant" {
-				completed[use.task] = true
+				completed[task] = true
 				break
 			}
 		}

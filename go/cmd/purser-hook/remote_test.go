@@ -88,6 +88,51 @@ func TestRemoteHostWriteRestrictionsAndBase(t *testing.T) {
 	}
 }
 
+func TestRemoteHostWriteSerializesBaseCheckAndReplace(t *testing.T) {
+	repo := t.TempDir()
+	path := filepath.Join(repo, "NEXT.md")
+	if err := os.WriteFile(path, []byte("base"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256([]byte("base"))
+	base := hex.EncodeToString(hash[:])
+	start := make(chan struct{})
+	results := make(chan map[string]any, 2)
+	for _, content := range []string{"first", "second"} {
+		go func(content string) {
+			<-start
+			results <- remoteHostWrite(&remoteConfig{repo: repo}, map[string]any{"path": "NEXT.md", "content": content, "baseSha256": base})
+		}(content)
+	}
+	close(start)
+	wins := 0
+	for i := 0; i < 2; i++ {
+		if result := <-results; result["isError"] != true {
+			wins++
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("same-base writers succeeded %d times", wins)
+	}
+}
+
+func TestRemoteHostReadRejectsOversizedFile(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "NEXT.md"), make([]byte, (400<<10)+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := remoteHostRead(&remoteConfig{repo: repo}, map[string]any{"path": "NEXT.md"}); got["isError"] != true {
+		t.Fatalf("oversized file accepted: %#v", got)
+	}
+}
+
+func TestRemoteHTTPServerTimeouts(t *testing.T) {
+	server := remoteHTTPServer("127.0.0.1:0", http.NotFoundHandler())
+	if server.ReadHeaderTimeout != 5*time.Second || server.ReadTimeout != 30*time.Second || server.IdleTimeout != 2*time.Minute {
+		t.Fatalf("unexpected HTTP server timeouts: %#v", server)
+	}
+}
+
 func TestRemoteHostReadIncludesSHA256(t *testing.T) {
 	repo := t.TempDir()
 	state := t.TempDir()
@@ -123,6 +168,12 @@ func TestRemoteHostValidation(t *testing.T) {
 	got := remoteValidationAt(root, repo, id)
 	if got["isError"] == true || got["structuredContent"].(map[string]any)["status"] != "passed" {
 		t.Fatalf("record not returned: %#v", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".json"), make([]byte, (400<<10)+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := remoteValidationAt(root, repo, id); got["isError"] != true {
+		t.Fatalf("oversized validation record accepted: %#v", got)
 	}
 }
 

@@ -26,6 +26,14 @@ func TestAbnormalExitOverride(t *testing.T) {
 			want: "go_test_root_exit_minus_one_all_packages_passed",
 		},
 		{
+			name: "minus one with skipped package",
+			err:  workerExitError{code: -1},
+			stream: []string{
+				`{"Action":"skip","Package":"` + pkg + `"}`,
+			},
+			want: "go_test_root_exit_minus_one_all_packages_passed",
+		},
+		{
 			name: "minus one with failed test",
 			err:  workerExitError{code: -1},
 			stream: []string{

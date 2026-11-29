@@ -1174,6 +1174,82 @@ func TestValidationWaitsForRepositoryValidationLock(t *testing.T) {
 	}
 }
 
+func TestRunApplyValidationRechecksPendingUnderLock(t *testing.T) {
+	root, repo, record := validationFixture(t, []string{"main.go"})
+	key := validationRepositoryKey(repo)
+	path := validationRecordPath(root, key, record.JobID)
+	if err := writeApplyValidation(path, record); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := contextio.LockFileBlocking(filepath.Join(root, "apply_validation", key, "repository.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		close(started)
+		done <- RunApplyValidation(root, key, record.JobID)
+	}()
+	<-started
+	time.Sleep(50 * time.Millisecond)
+	record.Status = "passed"
+	if err := writeApplyValidation(path, record); err != nil {
+		_ = unlock()
+		t.Fatal(err)
+	}
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || err.Error() != "validation is not pending" {
+			t.Fatalf("second validation result = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("validation did not finish after lock release")
+	}
+}
+
+func TestValidationSkipsEmptyModuleTestCommand(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	root, repo, record := validationFixture(t, []string{"go.mod", "nested/main.go"})
+	if err := os.Remove(filepath.Join(repo, "main.go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(repo, "nested", "go.mod"), "module example.test/nested\n\ngo 1.23\n")
+	write(t, filepath.Join(repo, "nested", "main.go"), "package nested\nfunc Value() int { return 1 }\n")
+	revision, snapshot, err := checkoutRevision(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Revision, record.Snapshot = revision, snapshot
+	path := validationRecordPath(root, validationRepositoryKey(repo), record.JobID)
+	if err := writeApplyValidation(path, record); err != nil {
+		t.Fatal(err)
+	}
+	prior := runApplyValidationCommand
+	var testCommands [][]string
+	runApplyValidationCommand = func(_ string, _ []string, args []string, _ time.Duration, _ io.Writer, result *applyValidation) error {
+		if len(args) > 0 && args[0] == "test" {
+			testCommands = append(testCommands, append([]string(nil), args...))
+			result.Counts = map[string]int{"tests_passed": 1}
+		}
+		return nil
+	}
+	t.Cleanup(func() { runApplyValidationCommand = prior })
+	if err := RunApplyValidation(root, validationRepositoryKey(repo), record.JobID); err != nil {
+		t.Fatal(err)
+	}
+	if len(testCommands) != 1 || len(testCommands[0]) <= 4 {
+		got, _ := readApplyValidation(path)
+		t.Fatalf("go test commands = %#v, validation = %#v", testCommands, got)
+	}
+}
+
 func TestValidationMissingPluginBinaryIsSkipped(t *testing.T) {
 	root, repo, record := validationFixture(t, []string{"hooks/register.ts"})
 	if err := os.MkdirAll(filepath.Join(repo, "hooks"), 0700); err != nil {

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode/utf16"
 )
 
 var agyModel = regexp.MustCompile(`^gemini-[A-Za-z0-9._-]+$`)
@@ -362,6 +363,9 @@ func BuildAgentCommand(in AgentCommandInput) ([]string, error) {
 		} else {
 			command = append(command, "--new-project", "--add-dir", in.CWD)
 		}
+		if runtime.GOOS == "windows" && windowsCommandLineLength(command) > 32767 {
+			return nil, errors.New("Antigravity prompt exceeds the Windows command-line limit; reduce the prompt")
+		}
 		return command, nil
 	case "claude":
 		if !claudeModel.MatchString(in.Model) {
@@ -408,8 +412,8 @@ func BuildAgentCommand(in AgentCommandInput) ([]string, error) {
 			}
 			command = append(command, "--resume", in.ThreadID)
 		}
-		// "--" ends the variadic --tools list so the prompt stays positional.
-		return append(command, "--", in.Prompt), nil
+		command = append(command, "--")
+		return command, nil
 	case "opencode":
 		if in.Model == "" || !strings.Contains(in.Model, "/") || in.Model[0] == '/' || in.Model[len(in.Model)-1] == '/' {
 			return nil, errors.New("OpenCode model must be provider/model")
@@ -446,11 +450,41 @@ func BuildAgentCommand(in AgentCommandInput) ([]string, error) {
 		if in.Tool == "codex-reply" {
 			command = append(command, "--session", in.ThreadID)
 		}
-		command = append(command, "--", in.Prompt)
 		return command, nil
 	default:
 		return nil, fmt.Errorf("unsupported agent: %s", in.Agent)
 	}
+}
+
+func windowsCommandLineLength(args []string) int {
+	length := 1 // terminating NUL
+	for index, arg := range args {
+		if index != 0 {
+			length++
+		}
+		units := len(utf16.Encode([]rune(arg)))
+		quoted := arg == "" || strings.ContainsAny(arg, " \t\n\v\"")
+		if !quoted {
+			length += units
+			continue
+		}
+		length += 2
+		slashes := 0
+		for _, r := range arg {
+			switch r {
+			case '\\':
+				slashes++
+			case '"':
+				length += 2*slashes + 2 // escaped slashes and quote
+				slashes = 0
+			default:
+				length += slashes + len(utf16.Encode([]rune{r}))
+				slashes = 0
+			}
+		}
+		length += 2 * slashes
+	}
+	return length
 }
 
 var claudeModel = regexp.MustCompile(`^(claude-[A-Za-z0-9._-]+|haiku|sonnet|opus)$`)

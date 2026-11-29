@@ -90,9 +90,17 @@ func reconcileRunning(record *Record, sessionEnded string, now time.Time) {
 		return
 	}
 	if samePath(filepath.Base(path), session+".jsonl") {
-		path = filepath.Join(filepath.Dir(path), session, "subagents", "agent-"+agent+".jsonl")
+		dir := filepath.Join(filepath.Dir(path), session, "subagents")
+		path = filepath.Join(dir, "agent-"+agent+".jsonl")
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			unprefixed := filepath.Join(dir, agent+".jsonl")
+			if info, err := os.Stat(unprefixed); err == nil && info.Mode().IsRegular() {
+				path = unprefixed
+			}
+		}
 	}
-	if !samePath(filepath.Base(path), "agent-"+agent+".jsonl") || !samePath(filepath.Base(filepath.Dir(path)), "subagents") ||
+	base := filepath.Base(path)
+	if (!samePath(base, "agent-"+agent+".jsonl") && !samePath(base, agent+".jsonl")) || !samePath(filepath.Base(filepath.Dir(path)), "subagents") ||
 		!samePath(filepath.Base(filepath.Dir(filepath.Dir(path))), session) {
 		return
 	}

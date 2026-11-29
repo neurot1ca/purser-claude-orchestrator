@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,9 +14,12 @@ import (
 	"strings"
 
 	"purser-hook/internal/fsretry"
+	"purser-hook/internal/ledger"
 	"purser-hook/internal/obsidian"
 	"purser-hook/internal/profile"
 )
+
+const reportCopyLimit = 1 << 20
 
 type Item struct {
 	Title, Status, Due, Text string
@@ -144,6 +148,7 @@ func Sync(ctx context.Context, repoRoot string) (int, error) {
 	dir := filepath.Join(vault, "Measurements", key)
 	written := 0
 	sections := make([]string, 0, len(items))
+	usedSlugs := map[string]bool{}
 	for index, item := range items {
 		if err := ctx.Err(); err != nil {
 			return written, err
@@ -152,6 +157,11 @@ func Sync(ctx context.Context, repoRoot string) (int, error) {
 		if slug == "" {
 			slug = fmt.Sprintf("item-%d", index+1)
 		}
+		baseSlug := slug
+		for suffix := 2; usedSlugs[strings.ToLower(slug)]; suffix++ {
+			slug = fmt.Sprintf("%s-%d", baseSlug, suffix)
+		}
+		usedSlugs[strings.ToLower(slug)] = true
 		note := renderItem(item, key, file)
 		notePath := filepath.Join(dir, slug+".md")
 		changed, writeErr := false, error(nil)
@@ -167,9 +177,15 @@ func Sync(ctx context.Context, repoRoot string) (int, error) {
 				targetName := strings.ReplaceAll(strings.ReplaceAll(path, "/", "-"), "\\", "-")
 				copyPath := filepath.Join(dir, "Reports", targetName)
 				sourcePath := filepath.Join(repoRoot, filepath.FromSlash(path))
-				raw, readErr := os.ReadFile(sourcePath)
-				if readErr == nil && within(vault, copyPath) && within(repoRoot, sourcePath) {
-					_, _ = writeProjected(copyPath, marker(string(raw)))
+				if within(vault, copyPath) && within(repoRoot, sourcePath) {
+					file, readErr := os.Open(sourcePath)
+					if readErr == nil {
+						raw, readErr := io.ReadAll(io.LimitReader(file, reportCopyLimit+1))
+						_ = file.Close()
+						if readErr == nil && len(raw) <= reportCopyLimit {
+							_, _ = writeProjected(copyPath, marker(ledger.RedactText(string(raw))))
+						}
+					}
 				}
 				links = append(links, "[[Reports/"+strings.TrimSuffix(targetName, ".md")+"]]")
 			} else {
@@ -189,7 +205,7 @@ func Sync(ctx context.Context, repoRoot string) (int, error) {
 		_, _ = writeProjected(ledgerOut, marker(fmt.Sprintf("source: %q\n\n# Measurements\n\n%s", repoRoot, strings.Join(sections, "\n"))))
 	}
 	base := fmt.Sprintf("filters:\n  and:\n    - file.inFolder(\"Measurements/%s\")\nviews:\n  - type: table\n    name: Measurements\n    order:\n      - file.name\n      - status\n      - due\n    sort:\n      - property: status\n        direction: ASC\n      - property: due\n        direction: ASC\n", key)
-	viewOut := filepath.Join(vault, "Views", "Measurements.base")
+	viewOut := filepath.Join(vault, "Views", "Measurements-"+key+".base")
 	if within(vault, viewOut) {
 		_, _ = writeProjected(viewOut, marker(base))
 	}

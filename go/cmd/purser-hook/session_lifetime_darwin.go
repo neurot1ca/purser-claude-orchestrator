@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"purser-hook/internal/waiter"
@@ -14,7 +15,7 @@ func watchSessionOwner(ctx context.Context, owner waiter.Owner, done chan struct
 	fd, err := syscall.Kqueue()
 	if err == nil {
 		event := syscall.Kevent_t{Ident: uint64(owner.PID), Filter: syscall.EVFILT_PROC, Flags: syscall.EV_ADD | syscall.EV_ENABLE | syscall.EV_ONESHOT, Fflags: syscall.NOTE_EXIT}
-		_, err = syscall.Kevent(fd, []syscall.Kevent_t{event}, nil, nil)
+		_, err = retryKevent(func() (int, error) { return syscall.Kevent(fd, []syscall.Kevent_t{event}, nil, nil) })
 	}
 	if err != nil {
 		if fd >= 0 {
@@ -38,7 +39,7 @@ func watchSessionOwner(ctx context.Context, owner waiter.Owner, done chan struct
 		events := make([]syscall.Kevent_t, 1)
 		for ctx.Err() == nil {
 			timeout := syscall.Timespec{Nsec: 100000000}
-			n, err := syscall.Kevent(fd, nil, events, &timeout)
+			n, err := retryKevent(func() (int, error) { return syscall.Kevent(fd, nil, events, &timeout) })
 			if err == nil && n > 0 && events[0].Flags&syscall.EV_ERROR != 0 {
 				err = syscall.Errno(events[0].Data)
 			}
@@ -58,4 +59,13 @@ func watchSessionOwner(ctx context.Context, owner waiter.Owner, done chan struct
 		}
 	}()
 	return nil
+}
+
+func retryKevent(call func() (int, error)) (int, error) {
+	for {
+		n, err := call()
+		if !errors.Is(err, syscall.EINTR) {
+			return n, err
+		}
+	}
 }

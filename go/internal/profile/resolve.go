@@ -236,7 +236,7 @@ func IsProtected(path string, patterns []string) bool {
 		}
 		if strings.HasSuffix(pattern, "/**") {
 			prefix := strings.TrimRight(matchPattern[:len(matchPattern)-3], "/")
-			if matchPath == prefix || strings.HasPrefix(matchPath, prefix+"/") {
+			if pathGlob(matchPath, prefix) || pathGlob(matchPath, prefix+"/**") {
 				return true
 			}
 			continue
@@ -254,6 +254,31 @@ func IsProtected(path string, patterns []string) bool {
 		}
 	}
 	return false
+}
+
+func pathGlob(path, pattern string) bool {
+	paths, patterns := strings.Split(path, "/"), strings.Split(pattern, "/")
+	seen := map[[2]int]bool{}
+	memo := map[[2]int]bool{}
+	var match func(int, int) bool
+	match = func(i, j int) bool {
+		key := [2]int{i, j}
+		if seen[key] {
+			return memo[key]
+		}
+		seen[key] = true
+		result := false
+		if j == len(patterns) {
+			result = i == len(paths)
+		} else if patterns[j] == "**" {
+			result = match(i, j+1) || i < len(paths) && match(i+1, j)
+		} else {
+			result = i < len(paths) && fnmatch(paths[i], patterns[j]) && match(i+1, j+1)
+		}
+		memo[key] = result
+		return result
+	}
+	return match(0, 0)
 }
 
 func fnmatch(name, pattern string) bool {

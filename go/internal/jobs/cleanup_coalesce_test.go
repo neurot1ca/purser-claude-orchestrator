@@ -29,7 +29,15 @@ func TestCleanupMinimumIntervalDefersDirtyRequest(t *testing.T) {
 	cleanupMinimumInterval = 10 * time.Minute
 	cleanupClock = func() time.Time { return current }
 	slept := time.Duration(0)
-	cleanupSleep = func(delay time.Duration) { slept += delay; current = current.Add(delay) }
+	cleanupSleep = func(delay time.Duration) {
+		slept += delay
+		current = current.Add(delay)
+		unlock, err := CleanupSweepLock(root)
+		if err != nil {
+			t.Fatalf("sweep lock remained held during throttle: %v", err)
+		}
+		unlock()
+	}
 	if err := RequestCleanup(root, launch); err != nil {
 		t.Fatal(err)
 	}

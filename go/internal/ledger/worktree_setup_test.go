@@ -56,3 +56,11 @@ func TestRunWorktreeSetup(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsSetupCommandLineUsesCmdOuterQuotes(t *testing.T) {
+	got := windowsSetupCommandLine(`C:\Program Files\cmd.exe`, `echo "a b"`)
+	want := `"C:\Program Files\cmd.exe" /d /s /c "echo "a b""`
+	if got != want {
+		t.Fatalf("Windows setup command line = %q, want %q", got, want)
+	}
+}

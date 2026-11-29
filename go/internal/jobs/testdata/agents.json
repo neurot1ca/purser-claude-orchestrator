@@ -15,9 +15,7 @@
         "--model",
         "google/gemini-test",
         "--variant",
-        "high",
-        "--",
-        "prompt text"
+        "high"
       ]
     },
     {
@@ -36,9 +34,7 @@
         "--variant",
         "high",
         "--session",
-        "thread-123",
-        "--",
-        "prompt text"
+        "thread-123"
       ]
     },
     {
@@ -62,9 +58,7 @@
         "--agent",
         "purser-read-only",
         "--variant",
-        "high",
-        "--",
-        "prompt text"
+        "high"
       ]
     },
     {

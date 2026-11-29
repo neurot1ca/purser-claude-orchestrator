@@ -695,6 +695,9 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 	if err != nil {
 		return err
 	}
+	if record.JobID != id || record.Status != "pending" {
+		return errors.New("validation is not pending")
+	}
 	cacheUser, err := acquireCacheUser(stateRoot)
 	if err != nil {
 		return err
@@ -772,6 +775,9 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 		for _, module := range modules {
 			env := moduleValidationEnvironment(stateRoot, module, record.Maintenance)
 			pkgs := packagesForModule(packages, goRoot, module)
+			if len(pkgs) == 0 {
+				continue
+			}
 			args := append([]string{"test", "-p", "2", "-json"}, pkgs...)
 			record.Commands = appendValidationCommand(record.Commands, "go "+strings.Join(args, " "))
 			if err = runApplyValidationCommand(module, env, args, validationBudget(len(pkgs)), logFile, &record); err != nil {
@@ -1328,7 +1334,7 @@ func abnormalGoTestExitOverride(err error, capture *testJSONCapture, selected []
 				matched = got
 			}
 		}
-		if matched == "" || capture.packages[matched] != "pass" || seen[matched] {
+		if matched == "" || (capture.packages[matched] != "pass" && capture.packages[matched] != "skip") || seen[matched] {
 			return ""
 		}
 		seen[matched] = true

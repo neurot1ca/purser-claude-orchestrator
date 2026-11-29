@@ -92,3 +92,14 @@ func TestProjectionSettingsPrecedenceAndAbsoluteVault(t *testing.T) {
 		t.Fatalf("relative vault settings = (%v, %q), want (false, empty)", enabled, root)
 	}
 }
+
+func TestProjectionSettingsRejectsInvalidExplicitAndNetworkVaults(t *testing.T) {
+	for _, value := range []string{"", "relative", `\\host\share`, `\\?\C:\vault`, `\\.\C:\vault`, "//host/share"} {
+		if enabled, root := ProjectionSettings([]byte(`{}`), nil, &value); enabled || root != "" {
+			t.Errorf("explicit vault %q = (%v, %q), want disabled and empty", value, enabled, root)
+		}
+		if root := absoluteVault(value); root != "" {
+			t.Errorf("vault %q accepted as %q", value, root)
+		}
+	}
+}

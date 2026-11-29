@@ -3,7 +3,9 @@ package testcoverage
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -49,6 +51,14 @@ func TestLCOVRejectsTruncatedTotals(t *testing.T) {
 		if _, err := ParseLCOV([]byte("SF:a.js\nDA:1,1\n" + totals + "end_of_record\n")); err == nil {
 			t.Fatal("DA records disagreeing with LF/LH accepted")
 		}
+	}
+}
+
+func TestLCOVAcceptsBranchTotals(t *testing.T) {
+	data := []byte("TN:\nSF:a.js\nDA:1,1\nLF:1\nLH:1\nBRF:2\nBRH:1\nend_of_record\n")
+	got, err := ParseLCOV(data)
+	if err != nil || got != (Counts{Covered: 1, Executable: 1}) {
+		t.Fatalf("counts=%+v error=%v", got, err)
 	}
 }
 
@@ -104,5 +114,62 @@ func TestRunGoUnavailableToolReturnsUnknown(t *testing.T) {
 	got := RunGo(context.Background(), ".", []string{"./..."}, time.Second)
 	if got.Status != unknown {
 		t.Fatalf("status=%q, want unknown", got.Status)
+	}
+}
+
+func TestRunGoRerunsTestsInsteadOfUsingCache(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("Go tool unavailable")
+	}
+	root := t.TempDir()
+	writeCoverageFixture(t, root, map[string]string{})
+	countPath := filepath.Join(root, "runs")
+	t.Setenv("COVERAGE_RUNS", countPath)
+	for i := 0; i < 2; i++ {
+		if got := RunGo(context.Background(), root, []string{"./..."}, 30*time.Second); got.Status != "measured" {
+			t.Fatalf("RunGo status=%q", got.Status)
+		}
+	}
+	runs, err := os.ReadFile(countPath)
+	if err != nil || strings.Count(string(runs), "run\n") != 2 {
+		t.Fatalf("test executions=%q error=%v; want two executions", runs, err)
+	}
+}
+
+func TestMeasureProjectAllowsHelperScriptsInGoModule(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("Go tool unavailable")
+	}
+	root := t.TempDir()
+	writeCoverageFixture(t, root, map[string]string{"helper.sh": "#!/bin/sh\n", "helper.py": "print('helper')\n", "helper.js": "console.log('helper')\n"})
+	got := MeasureProject(context.Background(), root, 30*time.Second)
+	if got.Status != "measured" {
+		t.Fatalf("MeasureProject status=%q; want measured with helper scripts", got.Status)
+	}
+}
+
+func writeCoverageFixture(t *testing.T, root string, extra map[string]string) {
+	t.Helper()
+	files := map[string]string{
+		"go.mod":   "module coveragefixture\n\ngo 1.20\n",
+		"shape.go": "package shape\nfunc Choose(ok bool) int { if ok { return 1 }; return 0 }\n",
+		"shape_test.go": `package shape
+import ("os"; "testing")
+func TestChoose(t *testing.T) {
+ if Choose(true) != 1 { t.Fatal("unexpected choice") }
+ if path := os.Getenv("COVERAGE_RUNS"); path != "" {
+  if err := os.WriteFile(path, append(readRuns(path), []byte("run\n")...), 0600); err != nil { t.Fatal(err) }
+ }
+}
+func readRuns(path string) []byte { data, _ := os.ReadFile(path); return data }
+`,
+	}
+	for name, content := range extra {
+		files[name] = content
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
 	}
 }

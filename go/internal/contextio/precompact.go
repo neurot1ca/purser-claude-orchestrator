@@ -23,6 +23,15 @@ const stateEnd = "<!-- PURSER:STATE:END -->"
 var orchestrationTask = regexp.MustCompile(`^ORCH\|task=([^|\s]+)\|`)
 var subagentTranscript = regexp.MustCompile(`(?i)/subagents/agent-[^/]+\.jsonl$`)
 
+func codexTranscriptTool(name string) string {
+	return map[string]string{
+		"mcp__plugin_purser_codex-main__codex": "codex", "mcp__plugin_purser_codex-main__codex-reply": "codex-reply",
+		"mcp__plugin_purser_codex-main__codex_start": "codex_start", "mcp__plugin_purser_codex-main__codex_result": "codex_result",
+		"mcp__codex-main__codex": "codex", "mcp__codex-main__codex-reply": "codex-reply",
+		"mcp__codex-main__codex_start": "codex_start", "mcp__codex-main__codex_result": "codex_result",
+	}[name]
+}
+
 // Claude Code 2.1.323 added agent_id to compact hook payloads; older versions
 // may omit it, so also recognize the child transcript layout. agent_type alone
 // also appears in main sessions started with --agent.
@@ -197,7 +206,7 @@ func compactionTranscriptFacts(records []map[string]any) ([]string, []map[string
 			id, _ := block["id"].(string)
 			use := uses[id]
 			name, _ := use["name"].(string)
-			tool := map[string]string{"mcp__plugin_purser_codex-main__codex": "codex", "mcp__plugin_purser_codex-main__codex-reply": "codex-reply"}[name]
+			tool := codexTranscriptTool(name)
 			if tool == "" {
 				continue
 			}

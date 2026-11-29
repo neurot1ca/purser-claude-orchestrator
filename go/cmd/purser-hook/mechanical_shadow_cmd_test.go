@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"purser-hook/internal/testutil"
 	"runtime"
@@ -17,7 +19,7 @@ func TestMechanicalShadowCommandRunsJob(t *testing.T) {
 	}
 	fakeSource := filepath.Join(base, "fake.go")
 	fakeCode := "package main\nimport \"fmt\"\nfunc main() {\n" +
-		"fmt.Println(`{\"type\":\"text\",\"part\":{\"text\":\"accepted report\"}}`)\n" +
+		fmt.Sprintf("fmt.Println(%q)\n", `{"type":"text","part":{"text":"{\"verdict\":\"PASS\",\"changed_paths\":[]}"}}`) +
 		"fmt.Println(`{\"type\":\"step_finish\",\"part\":{\"reason\":\"stop\"}}`)\n}\n"
 	if err := os.WriteFile(fakeSource, []byte(fakeCode), 0600); err != nil {
 		t.Fatal(err)
@@ -36,8 +38,14 @@ func TestMechanicalShadowCommandRunsJob(t *testing.T) {
 	if err := os.Mkdir(repo, 0700); err != nil {
 		t.Fatal(err)
 	}
+	if output, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
 	if err := os.WriteFile(filepath.Join(repo, "input.txt"), []byte("unchanged"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if output, err := exec.Command("git", "-C", repo, "add", "input.txt").CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, output)
 	}
 	inventory := `{"candidates":[{"id":"served","status":"measured","mechanical_samples":[true,true,true,false,false]},{"id":"shadow","status":"available","mechanical_samples":[true,true,true,true]}]}`
 	if err := os.WriteFile(filepath.Join(root, "opencode", "candidates.json"), []byte(inventory), 0600); err != nil {
@@ -51,7 +59,7 @@ func TestMechanicalShadowCommandRunsJob(t *testing.T) {
 	jobPath := filepath.Join(shadows, "job.json")
 	job := map[string]string{
 		"model": "shadow", "prompt": "fixture prompt", "repository": repo,
-		"scratch": filepath.Join(shadows, "run-fixture"), "accepted_report": "accepted report",
+		"scratch": filepath.Join(shadows, "run-fixture"), "accepted_outcome": `{"verdict":"PASS","changed_paths":[]}`,
 		"project_key": project, "state_root": root,
 	}
 	data, err := json.Marshal(job)

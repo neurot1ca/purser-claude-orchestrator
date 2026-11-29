@@ -33,6 +33,30 @@ type mcpServer struct {
 	remote  *remoteConfig
 }
 
+func waitCodexResult(ctx context.Context, timeout time.Duration, dispatch func(context.Context) (map[string]any, error)) (map[string]any, error) {
+	resultCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	done := make(chan struct {
+		value map[string]any
+		err   error
+	}, 1)
+	go func() {
+		value, err := dispatch(resultCtx)
+		done <- struct {
+			value map[string]any
+			err   error
+		}{value, err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		return result.value, result.err
+	case <-timer.C:
+		return nil, context.DeadlineExceeded
+	}
+}
+
 type mcpCall struct {
 	cancel context.CancelFunc
 }
@@ -269,18 +293,9 @@ func (s *mcpServer) runCall(ctx context.Context, key string, id json.RawMessage,
 				var value map[string]any
 				var err error
 				if tool == "codex_result" {
-					type outcome struct {
-						value map[string]any
-						err   error
-					}
-					done := make(chan outcome, 1)
-					go func() { value, err := dispatchOperation(ctx, tool, args, stateRoot()); done <- outcome{value, err} }()
-					select {
-					case finished := <-done:
-						value, err = finished.value, finished.err
-					case <-time.After(30 * time.Second):
-						err = context.DeadlineExceeded
-					}
+					value, err = waitCodexResult(ctx, 30*time.Second, func(resultCtx context.Context) (map[string]any, error) {
+						return dispatchOperation(resultCtx, tool, args, stateRoot())
+					})
 				} else {
 					value, err = dispatchOperation(ctx, tool, args, stateRoot())
 				}

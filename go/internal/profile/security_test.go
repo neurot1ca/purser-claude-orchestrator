@@ -32,6 +32,15 @@ func TestDelegationRoleSetting(t *testing.T) {
 	}
 }
 
+func TestValidCursorCandidateAcceptsNoneEffort(t *testing.T) {
+	if !validCandidate(map[string]any{"agent": "cursor", "model": "cursor-test", "effort": "none"}) {
+		t.Fatal("Cursor candidate with policy-supported effort none was rejected")
+	}
+	if validCandidate(map[string]any{"agent": "codex", "model": "gpt-5", "effort": "none"}) {
+		t.Fatal("non-Cursor candidate unexpectedly accepted effort none")
+	}
+}
+
 func TestSecurityPythonFixture(t *testing.T) {
 	path := filepath.Join("..", "..", "..", ".claude", "hooks", "orchestrator", "tests", "fixtures", "go_profile", "security.json")
 	data, err := os.ReadFile(path)

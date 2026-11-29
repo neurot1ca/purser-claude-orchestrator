@@ -215,7 +215,7 @@ func validCandidate(value any) bool {
 	}
 	if effort, exists := candidate["effort"]; exists {
 		value, ok := effort.(string)
-		return ok && (value == "low" || value == "medium" || value == "high" || value == "xhigh" || value == "max")
+		return ok && (value == "low" || value == "medium" || value == "high" || value == "xhigh" || value == "max" || agent == "cursor" && value == "none")
 	}
 	return agent != "claude"
 }

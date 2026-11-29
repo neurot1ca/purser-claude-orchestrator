@@ -51,6 +51,10 @@ type Runner struct {
 // jobs write only in a private implementation worktree; report parsing and
 // persistence belong to the caller.
 func (r Runner) Run(state, repository, reportType, prompt string) (map[string]any, error) {
+	return r.run(state, repository, reportType, prompt, nil)
+}
+
+func (r Runner) run(state, repository, reportType, prompt string, prepare func(string) string) (map[string]any, error) {
 	if r.Jobs == nil {
 		return nil, errors.New("maintenance job operations are required")
 	}
@@ -120,6 +124,9 @@ func (r Runner) Run(state, repository, reportType, prompt string) (map[string]an
 			_ = removeTestProposal(readyPath)
 		}
 		return nil, errors.New("active or unknown user job state; maintenance skipped")
+	}
+	if prepare != nil {
+		prompt = prepare(prompt)
 	}
 	if reportType == "test-gaps" {
 		if data, e := os.ReadFile(readyPath); e == nil {
@@ -364,6 +371,10 @@ func (r Runner) clock() (func() time.Time, func(time.Duration), time.Duration, t
 }
 
 func activeUserJobs(state, root, exclude string) (bool, bool) {
+	return activeUserJobsRead(state, root, exclude, os.ReadFile)
+}
+
+func activeUserJobsRead(state, root, exclude string, readFile func(string) ([]byte, error)) (bool, bool) {
 	dir := filepath.Join(state, "codex_exec_mcp", "jobs")
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -376,11 +387,11 @@ func activeUserJobs(state, root, exclude string) (bool, bool) {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		data, err := readFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
-			// Job files may be briefly locked by antivirus; without a readable
-			// project field this file cannot make this project's state unknown.
-			continue
+			// An unreadable job may belong to this project; yield rather than
+			// treating unknown state as idle (including transient file locks).
+			return true, true
 		}
 		var job struct {
 			State    any    `json:"state"`

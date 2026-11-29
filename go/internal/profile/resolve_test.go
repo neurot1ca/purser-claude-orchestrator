@@ -181,6 +181,19 @@ func TestIsProtectedPythonFixture(t *testing.T) {
 	}
 }
 
+func TestIsProtectedDoubleStarAndPlatformCase(t *testing.T) {
+	for _, path := range []string{"migrations/001.sql", "app/migrations/001.sql"} {
+		if !IsProtected(path, []string{"**/migrations/**"}) {
+			t.Errorf("IsProtected(%q, **/migrations/**) = false", path)
+		}
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		if !IsProtected("APP/MIGRATIONS/001.SQL", []string{"**/migrations/**"}) {
+			t.Fatal("case-insensitive platform did not match protected path")
+		}
+	}
+}
+
 func readResolveFixture(t *testing.T) resolveFixture {
 	t.Helper()
 	path := filepath.Join("..", "..", "..", ".claude", "hooks", "orchestrator", "tests", "fixtures", "go_profile", "resolve.json")

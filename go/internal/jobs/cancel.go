@@ -22,6 +22,7 @@ import (
 const cancelMessage = "Codex cancelled"
 
 var cancelSignalTimeout = 5 * time.Second
+var findCancelProcess = os.FindProcess
 
 var recordedProcessFields = [][2]string{
 	{"hostPid", "hostCreatedAt"},
@@ -455,8 +456,11 @@ func stopRecordedProcesses(record *Record) bool {
 			continue
 		}
 		pid := int(pidValue)
-		process, err := os.FindProcess(pid)
+		process, err := findCancelProcess(pid)
 		if err != nil {
+			if runtime.GOOS == "windows" && processNotFound(err) {
+				continue
+			}
 			return false
 		}
 		command := &exec.Cmd{Process: process}

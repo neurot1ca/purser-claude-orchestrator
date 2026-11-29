@@ -53,8 +53,14 @@ func TestUpdateRejectsMalformedAndOversized(t *testing.T) {
 	}
 }
 
-func TestUpdateRejectsOversizedExistingRecord(t *testing.T) {
+func TestUpdateReplacesCorruptExistingRecordAndKeepsOthers(t *testing.T) {
 	root, record := t.TempDir(), sampleRecord()
+	other := sampleRecord()
+	otherSession := "session-2"
+	other.SessionID = &otherSession
+	if err := Update(root, other); err != nil {
+		t.Fatal(err)
+	}
 	path, err := Path(root, record.ProjectKey, record)
 	if err != nil {
 		t.Fatal(err)
@@ -62,11 +68,55 @@ func TestUpdateRejectsOversizedExistingRecord(t *testing.T) {
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(path, make([]byte, maxRecordBytes+1), 0600); err != nil {
+	if err = os.WriteFile(path, []byte(`{"schema_version":`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = Update(root, record); err == nil {
-		t.Fatal("accepted oversized existing record")
+	record.State = "finished"
+	if err = Update(root, record); err != nil {
+		t.Fatalf("corrupt record blocked its replacement: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	var got Record
+	if err != nil || json.Unmarshal(data, &got) != nil || got.State != "finished" {
+		t.Fatalf("corrupt target was not replaced: %s (%v)", data, err)
+	}
+	otherPath, _ := Path(root, other.ProjectKey, other)
+	if _, err = os.Stat(otherPath); err != nil {
+		t.Fatalf("unrelated record was not preserved: %v", err)
+	}
+}
+
+func TestUpdateWaitsForPruneLengthLockContention(t *testing.T) {
+	root, record := t.TempDir(), sampleRecord()
+	if err := Update(root, record); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(root, "claude_work", ".writer.lock")
+	lock, err := acquire(lockPath, time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		close(started)
+		result <- Update(root, sampleRecord())
+	}()
+	<-started
+	time.Sleep(200 * time.Millisecond)
+	if err = contextio.Unlock(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err = lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err = <-result:
+		if err != nil {
+			t.Fatalf("update failed after bounded lock wait: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("update did not finish after lock release")
 	}
 }
 
@@ -169,7 +219,7 @@ func TestUpdateConcurrentAndFailedPublication(t *testing.T) {
 	if err = Update(root, sampleRecord()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("contended update did not report a deadline: %v", err)
 	}
-	if time.Since(start) > 250*time.Millisecond {
+	if time.Since(start) > 3500*time.Millisecond {
 		t.Fatalf("lock wait exceeded bound: %s", time.Since(start))
 	}
 }

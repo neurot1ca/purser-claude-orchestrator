@@ -89,7 +89,7 @@ func Path(stateRoot, projectKey string, record Record) (string, error) {
 
 // Update validates, merges and atomically publishes one observer record.
 func Update(stateRoot string, record Record) error {
-	lockDeadline := time.Now().Add(100 * time.Millisecond)
+	lockDeadline := time.Now().Add(3 * time.Second)
 	if runtime.GOOS == "windows" {
 		record.ProjectKey = strings.ToLower(record.ProjectKey)
 	}
@@ -233,27 +233,31 @@ func mergeExisting(path string, next *Record) error {
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 		return errors.New("existing Claude work path is unsafe")
 	}
-	f, err := os.Open(path)
+	var data []byte
+	err = retention.RetryClaudeWork(time.Now().Add(2*time.Second), func() error {
+		f, openErr := os.Open(path)
+		if openErr != nil {
+			return openErr
+		}
+		data, openErr = io.ReadAll(io.LimitReader(f, maxRecordBytes+1))
+		closeErr := f.Close()
+		if openErr != nil {
+			return openErr
+		}
+		return closeErr
+	})
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	data, readErr := io.ReadAll(io.LimitReader(f, maxRecordBytes+1))
-	closeErr := f.Close()
-	if readErr != nil {
-		return readErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
 	var old Record
 	if len(data) > maxRecordBytes || json.Unmarshal(data, &old) != nil || old.Provider != "claude" || old.ID != next.ID || old.ID != Identity(old.Kind, old.SessionID, old.AgentID) || old.ProjectKey != next.ProjectKey {
-		return errors.New("existing Claude work record is malformed or mismatched")
+		return nil
 	}
 	if validate(&old) != nil || old.ID != next.ID || old.ProjectKey != next.ProjectKey {
-		return errors.New("existing Claude work record is malformed or mismatched")
+		return nil
 	}
 	if old.StartedAt != "" {
 		next.StartedAt = old.StartedAt

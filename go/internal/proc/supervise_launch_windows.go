@@ -14,3 +14,10 @@ func configureWorkerLaunch(command *exec.Cmd, launch Launch) {
 	command.SysProcAttr.CreationFlags |= launch.CreationFlags
 	command.SysProcAttr.HideWindow = command.SysProcAttr.HideWindow || launch.HideWindow
 }
+
+func CopyLaunchOptions(command *exec.Cmd, launch *Launch) {
+	if command.SysProcAttr != nil {
+		launch.CreationFlags = uint32(command.SysProcAttr.CreationFlags)
+		launch.HideWindow = command.SysProcAttr.HideWindow
+	}
+}

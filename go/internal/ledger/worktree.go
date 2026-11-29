@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -144,7 +145,15 @@ func copyProfilePath(root, worktree, raw string) error {
 	if err != nil {
 		return err
 	}
-	rel, err := filepath.Rel(root, resolved)
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	canonicalResolved, err := filepath.EvalSymlinks(resolved)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(canonicalRoot, canonicalResolved)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return &inspectionError{Code: "INVALID_WORKTREE_COPY_PATH", Message: "Unsafe worktree copy path: " + raw}
 	}
@@ -168,7 +177,22 @@ func copyPath(source, target string, recursive bool) error {
 		if e != nil {
 			return e
 		}
-		return os.Symlink(link, target)
+		if e = os.Symlink(link, target); e == nil || runtime.GOOS != "windows" {
+			return e
+		}
+		var errno syscall.Errno
+		if !errors.Is(e, os.ErrPermission) && !errors.Is(e, syscall.EPERM) && (!errors.As(e, &errno) || errno != 1314) {
+			return e
+		}
+		resolved, e := filepath.EvalSymlinks(source)
+		if e != nil {
+			return e
+		}
+		resolvedInfo, e := os.Stat(resolved)
+		if e != nil {
+			return e
+		}
+		return copyPath(resolved, target, resolvedInfo.IsDir())
 	}
 	if info.IsDir() {
 		if !recursive {

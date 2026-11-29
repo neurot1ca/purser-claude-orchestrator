@@ -132,6 +132,8 @@ func analyze(path string) (session, error) {
 	}
 	defer f.Close()
 	seen, toolCalls, toolNames := map[string]bool{}, map[string]int{}, map[string]string{}
+	usageByID := map[string]map[string]int64{}
+	firstID := ""
 	var times []float64
 	var events []event
 	reader := bufio.NewReader(f)
@@ -151,20 +153,32 @@ func analyze(path string) (session, error) {
 			if key == "" {
 				key = str(message["id"])
 			}
-			if str(message["role"]) == "assistant" && key != "" && !seen[key] {
-				seen[key] = true
+			if str(message["role"]) == "assistant" && key != "" {
+				firstChunk := !seen[key]
+				if firstChunk {
+					seen[key] = true
+					if firstID == "" {
+						firstID = key
+					}
+				}
 				usage := object(message["usage"])
+				if usageByID[key] == nil {
+					usageByID[key] = map[string]int64{}
+				}
 				for k, field := range map[string]string{"input": "input_tokens", "output": "output_tokens", "cache_read": "cache_read_input_tokens", "cache_write": "cache_creation_input_tokens"} {
-					s.totals[k] += number(usage[field])
+					value := number(usage[field])
+					if value > usageByID[key][k] {
+						s.totals[k] += value - usageByID[key][k]
+						usageByID[key][k] = value
+					}
 				}
-				if s.first == 0 {
-					s.first = number(usage["input_tokens"]) + number(usage["cache_read_input_tokens"]) + number(usage["cache_creation_input_tokens"])
-				}
-				stamp := strings.ReplaceAll(str(record["timestamp"]), "Z", "+00:00")
-				for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05Z07:00", "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
-					if moment, err := time.ParseInLocation(layout, stamp, time.Local); err == nil {
-						times = append(times, float64(moment.UnixMicro())/1e6)
-						break
+				if firstChunk {
+					stamp := strings.ReplaceAll(str(record["timestamp"]), "Z", "+00:00")
+					for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05Z07:00", "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
+						if moment, err := time.ParseInLocation(layout, stamp, time.Local); err == nil {
+							times = append(times, float64(moment.UnixMicro())/1e6)
+							break
+						}
 					}
 				}
 			}
@@ -196,6 +210,10 @@ func analyze(path string) (session, error) {
 		if readErr != nil {
 			return s, readErr
 		}
+	}
+	if firstID != "" {
+		first := usageByID[firstID]
+		s.first = first["input"] + first["cache_read"] + first["cache_write"]
 	}
 	s.requests = len(seen)
 	for _, n := range toolCalls {

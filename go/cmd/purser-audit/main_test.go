@@ -7,6 +7,22 @@ import (
 	"testing"
 )
 
+func TestAnalyzeUsesMaxStreamingUsagePerRequest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	transcript := "{\"requestId\":\"r1\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cache_read_input_tokens\":100,\"cache_creation_input_tokens\":3}}}\n" +
+		"{\"requestId\":\"r1\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":20,\"output_tokens\":8,\"cache_read_input_tokens\":200,\"cache_creation_input_tokens\":5}}}\n"
+	if err := os.WriteFile(path, []byte(transcript), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := analyze(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.requests != 1 || s.totals["input"] != 20 || s.totals["output"] != 8 || s.totals["cache_read"] != 200 || s.totals["cache_write"] != 5 || s.first != 225 {
+		t.Fatalf("session usage = requests:%d totals:%v first:%d", s.requests, s.totals, s.first)
+	}
+}
+
 // Expectations come from the retired Python counting and formatting logic.
 func TestPythonBehavior(t *testing.T) {
 	if got := projectSlug(`C:\Projects\purser`); got != "C--Projects-purser" {

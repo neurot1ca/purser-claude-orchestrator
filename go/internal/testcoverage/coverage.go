@@ -197,7 +197,7 @@ func ParseLCOV(data []byte) (Counts, error) {
 				return Counts{}, fmt.Errorf("incomplete LCOV record: DA disagrees with LF/LH")
 			}
 			file = ""
-		case line == "" || strings.HasPrefix(line, "BRDA:") || strings.HasPrefix(line, "FN:") || strings.HasPrefix(line, "FNDA:") || strings.HasPrefix(line, "FNF:") || strings.HasPrefix(line, "FNH:") || strings.HasPrefix(line, "TN:"):
+		case line == "" || strings.HasPrefix(line, "BRDA:") || strings.HasPrefix(line, "BRF:") || strings.HasPrefix(line, "BRH:") || strings.HasPrefix(line, "FN:") || strings.HasPrefix(line, "FNDA:") || strings.HasPrefix(line, "FNF:") || strings.HasPrefix(line, "FNH:") || strings.HasPrefix(line, "TN:"):
 			// Other valid LCOV records do not contribute executable-line counts.
 		default:
 			return Counts{}, fmt.Errorf("malformed LCOV record")
@@ -266,7 +266,7 @@ func ParsePythonJSON(data []byte) (Counts, error) {
 	return c, nil
 }
 
-const GoFlags = "go test -coverprofile -mod=readonly; GOTOOLCHAIN=local; GOPROXY=off; GOSUMDB=off"
+const GoFlags = "go test -count=1 -coverprofile -mod=readonly; GOTOOLCHAIN=local; GOPROXY=off; GOSUMDB=off"
 
 // RunGo runs the caller's fixed package scope offline. The workdir and
 // coverage output are resolved through absolute paths for Windows long paths.
@@ -304,7 +304,7 @@ func RunGo(ctx context.Context, root string, packages []string, timeout time.Dur
 	defer os.Remove(profilePath)
 	commandCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	args := []string{"test", "-coverprofile=" + profilePath, "-mod=readonly"}
+	args := []string{"test", "-count=1", "-coverprofile=" + profilePath, "-mod=readonly"}
 	args = append(args, packages...)
 	cmd := proc.Hide(exec.CommandContext(commandCtx, goPath, args...))
 	cmd.Dir = abs
@@ -376,11 +376,12 @@ func MeasureProject(ctx context.Context, root string, timeout time.Duration) Evi
 			return fmt.Errorf("no validated local suite for production ecosystem")
 		}
 		switch strings.ToLower(filepath.Ext(path)) {
+		case ".sh", ".py", ".js":
 		case ".go":
 			if !strings.HasSuffix(path, "_test.go") {
 				files = append(files, path)
 			}
-		case ".py", ".pyw", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".rs", ".rb", ".java", ".kt", ".c", ".cc", ".cpp", ".h", ".hpp", ".s", ".cs", ".php", ".swift", ".lua", ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd":
+		case ".pyw", ".pyi", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".rs", ".rb", ".java", ".kt", ".c", ".cc", ".cpp", ".h", ".hpp", ".s", ".cs", ".php", ".swift", ".lua", ".bash", ".zsh", ".ps1", ".bat", ".cmd":
 			return fmt.Errorf("unmeasured production ecosystem")
 		case "":
 			file, err := os.Open(path)

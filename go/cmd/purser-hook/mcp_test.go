@@ -150,6 +150,23 @@ func TestCodexResultLargePostBundle(t *testing.T) {
 	}
 }
 
+func TestWaitCodexResultCancelsTimedOutDispatch(t *testing.T) {
+	finished := make(chan struct{})
+	_, err := waitCodexResult(context.Background(), 10*time.Millisecond, func(ctx context.Context) (map[string]any, error) {
+		<-ctx.Done()
+		close(finished)
+		return nil, ctx.Err()
+	})
+	if err != context.DeadlineExceeded {
+		t.Fatalf("timeout error = %v", err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("timed out dispatch did not observe cancellation")
+	}
+}
+
 func TestMCPMonitorFailureServesProtocolUnbound(t *testing.T) {
 	owner, err := waiter.PinOwner(os.Getpid())
 	if err != nil {

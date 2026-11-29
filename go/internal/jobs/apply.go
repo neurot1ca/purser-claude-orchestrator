@@ -80,7 +80,11 @@ func Apply(stateRoot string, args map[string]any, options ...ApplyOptions) map[s
 	if err != nil {
 		return result(map[string]any{"state": "FAILED", "errorCode": "REPOSITORY_UNAVAILABLE", "message": err.Error()})
 	}
-	digest := sha256.Sum256([]byte(root))
+	lockRoot := root
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		lockRoot = strings.ToLower(lockRoot)
+	}
+	digest := sha256.Sum256([]byte(lockRoot))
 	unlock, err := lease.Lock(filepath.Join(filepath.Dir(dir), "apply", hex.EncodeToString(digest[:])+".lock"))
 	if err != nil {
 		return result(map[string]any{"state": "FAILED", "errorCode": "APPLY_LOCK_UNAVAILABLE", "message": err.Error()})
@@ -214,8 +218,12 @@ func Apply(stateRoot string, args map[string]any, options ...ApplyOptions) map[s
 				return result(map[string]any{"state": "FAILED", "errorCode": "JOB_WRITE_FAILED", "message": err.Error()})
 			}
 			index := filepath.Join(stateRoot, "async_jobs", jobID+".json")
+			unlock, e := contextio.LockFile(filepath.Join(filepath.Dir(index), jobID+".owner-lock"))
 			var value map[string]any
-			b, e := os.ReadFile(index)
+			var b []byte
+			if e == nil {
+				b, e = os.ReadFile(index)
+			}
 			if e == nil {
 				e = json.Unmarshal(b, &value)
 			}
@@ -228,6 +236,9 @@ func Apply(stateRoot string, args map[string]any, options ...ApplyOptions) map[s
 			}
 			if e == nil {
 				e = atomicWrite(index, b)
+			}
+			if unlock != nil {
+				e = errors.Join(e, unlock())
 			}
 			if e != nil {
 				return result(map[string]any{"applied": false, "errorCode": "REVIEW_REFRESH_UNAVAILABLE", "message": "Job was re-prepared but review refresh could not be scheduled."})

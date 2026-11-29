@@ -344,20 +344,24 @@ func RunAndPersistReport(r Runner, state, repository, reportType string) (string
 	}
 	versions := []string{"Runtime: " + checkreport.RuntimeDetail(maintenancePluginRoot()), gitVersion(root)}
 	limitations := "Coverage and readiness require trusted host evidence."
+	prepare := func(prompt string) string { return prompt }
 	if reportType == "cleanup" {
 		versions = append(versions, vultureVersion())
 		limitations = "Vulture available; worker must still check entry points, hooks, and dynamic use."
 		if strings.HasPrefix(versions[2], "vulture: unavailable") {
 			limitations = "Vulture unavailable; grep-based search only, which can miss indirect and dynamic use."
 		}
-		checked, _ := errcheck.Run(context.Background(), root)
-		section, version := uncheckedErrorSection(checked, filepath.Join(MaintenanceDirectory(state, root), "reports", "cleanup", "go-checks-"+timestamp+".txt"))
-		prompt += section
-		versions = append(versions, version)
+		prepare = func(prompt string) string {
+			checked, _ := errcheck.Run(context.Background(), root)
+			section, version := uncheckedErrorSection(checked, filepath.Join(MaintenanceDirectory(state, root), "reports", "cleanup", "go-checks-"+timestamp+".txt"))
+			prompt += section
+			versions = append(versions, version)
+			return prompt
+		}
 	}
 	var result map[string]any
 	var runErr error
-	result, runErr = r.Run(state, root, reportType, prompt)
+	result, runErr = r.run(state, root, reportType, prompt, prepare)
 	if reportType == "test-gaps" && errors.Is(runErr, jobs.ErrCoverageUnknown) {
 		limitations = "Coverage unknown: unavailable tooling, unsupported suite, incomplete scope, or incompatible measurements; test writing skipped."
 	} else if runErr != nil {

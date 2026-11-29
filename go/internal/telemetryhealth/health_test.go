@@ -118,3 +118,22 @@ func TestFailedPublicationPreservesPriorFile(t *testing.T) {
 		t.Fatalf("prior health file changed: %q, %v", got, err)
 	}
 }
+
+func TestUpdateRecoversAndReportsMalformedHealthFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "telemetry", fileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Update(root, "projection", "", "vault", false); err != nil {
+		t.Fatal(err)
+	}
+	health := readHealth(t, root)
+	components := health["components"].(map[string]any)
+	if health["status"] != "DEGRADED" || health["malformed_record_count"] != float64(1) || components["health-file"].(map[string]any)["last_error_code"] != "MALFORMED_HEALTH_FILE" {
+		t.Fatalf("malformed record not reported: %#v", health)
+	}
+}

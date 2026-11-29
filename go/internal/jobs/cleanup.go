@@ -127,7 +127,15 @@ func runCleanup(root string, launch func() (int, int64, error), pass func() erro
 			if child.LastCompleted > 0 {
 				remaining := cleanupMinimumInterval - cleanupClock().Sub(time.Unix(child.LastCompleted, 0))
 				if remaining > 0 {
+					releaseSweep()
+					releaseSweep = nil
 					cleanupSleep(remaining)
+					releaseSweep, err = cleanupLock(dir, "sweep")
+					if err != nil {
+						return err
+					}
+					i--
+					continue
 				}
 			}
 			if err = pass(); err != nil {
@@ -382,7 +390,7 @@ func cleanupJobs(stateRoot, tempRoot string, now time.Time, checkCeiling bool) (
 	}
 	retention.RemoveOldPrefixedEntries(filepath.Join(root, "research"), now, 24*time.Hour, []string{""})
 	retention.RemoveOldPrefixedEntries(filepath.Join(root, "cache", "go-tmp"), now, 24*time.Hour, []string{""})
-	retention.RemoveOldPrefixedEntries(tempRoot, now, 24*time.Hour, []string{"purser-", "reviewer1-", "readiness-check-", "go-build"})
+	retention.RemoveOldPrefixedEntries(tempRoot, now, 24*time.Hour, []string{"purser-", "reviewer1-", "readiness-check-"})
 	jobsDir := filepath.Join(root, "codex_exec_mcp", "jobs")
 	entries, err := os.ReadDir(jobsDir)
 	if err != nil && !os.IsNotExist(err) {
@@ -1461,6 +1469,9 @@ func makeCleanupWritable(root string) bool {
 	ok := true
 	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || isCleanupLink(path) {
+			if entry != nil && !entry.IsDir() {
+				return nil
+			}
 			ok = false
 			return filepath.SkipDir
 		}

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"purser-hook/internal/contextio"
 	"purser-hook/internal/fsretry"
 )
 
@@ -73,6 +74,11 @@ func SaveRecord(stateDir string, record map[string]any) error {
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return err
 	}
+	unlock, err := contextio.LockFile(RecordPath(stateDir, threadID) + ".lock")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unlock() }()
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err

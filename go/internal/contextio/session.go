@@ -441,28 +441,32 @@ func contains(values []string, value string) bool {
 
 func followupHints(root, key, session, source, language string) string {
 	paths, _ := filepath.Glob(filepath.Join(root, "async_jobs", "*.json"))
-	if len(paths) > 256 {
-		paths = paths[:256]
+	type candidate struct {
+		path string
+		info os.FileInfo
 	}
-	sort.Slice(paths, func(i, j int) bool {
-		a, _ := os.Stat(paths[i])
-		b, _ := os.Stat(paths[j])
-		if a == nil {
-			return false
-		}
-		if b == nil {
-			return true
-		}
-		if a.ModTime().Equal(b.ModTime()) {
-			return filepath.Base(paths[i]) < filepath.Base(paths[j])
-		}
-		return a.ModTime().Before(b.ModTime())
-	})
-	var lines []string
+	candidates := make([]candidate, 0, len(paths))
 	for _, path := range paths {
+		if info, err := os.Stat(path); err == nil {
+			candidates = append(candidates, candidate{path, info})
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.info.ModTime().Equal(b.info.ModTime()) {
+			return filepath.Base(a.path) < filepath.Base(b.path)
+		}
+		return a.info.ModTime().After(b.info.ModTime())
+	})
+	if len(candidates) > 256 {
+		candidates = candidates[:256]
+	}
+	var lines []string
+	for _, candidate := range candidates {
 		if len(lines) >= 5 {
 			break
 		}
+		path := candidate.path
 		id := strings.TrimSuffix(filepath.Base(path), ".json")
 		if !jobIDPattern.MatchString(id) {
 			continue
@@ -1373,7 +1377,7 @@ func newEventID() string {
 }
 
 // TakeModelVersionReport returns an undelivered model change report once.
-func TakeModelVersionReport() string {
+func TakeModelVersionReport(agents ...string) string {
 	path := filepath.Join(stateRoot(), "model-version-notice.json")
 	unlock, err := LockFile(path + ".lock")
 	if err != nil {
@@ -1388,16 +1392,56 @@ func TakeModelVersionReport() string {
 	if json.Unmarshal(data, &state) != nil || state == nil {
 		return ""
 	}
-	report, ok := state["report"].(map[string]any)
-	if !ok { // accept an undelivered notice left by an earlier release
-		report, ok = state["pending"].(map[string]any)
+	var report map[string]any
+	reports, _ := state["reports"].(map[string]any)
+	key := ""
+	if len(agents) > 0 {
+		for candidate, value := range reports {
+			if strings.HasPrefix(candidate, agents[0]+":") {
+				if item, valid := value.(map[string]any); valid && item["delivered"] != true {
+					key, report = candidate, item
+					break
+				}
+			}
+		}
+	} else {
+		for candidate, value := range reports {
+			if item, valid := value.(map[string]any); valid && item["delivered"] != true {
+				key, report = candidate, item
+				break
+			}
+		}
+	}
+	if report == nil { // accept an undelivered notice left by an earlier release
+		if len(agents) == 0 || agents[0] == "codex" {
+			report, _ = state["report"].(map[string]any)
+			if report == nil {
+				report, _ = state["pending"].(map[string]any)
+			}
+			if report == nil {
+				if _, exists := state["current"]; exists {
+					report = state
+				}
+			}
+		}
+	}
+	if report != nil && len(agents) > 0 && agents[0] == "codex" {
+		current, _ := report["current"].(string)
+		current = strings.ToLower(current)
+		if strings.HasPrefix(current, "gemini") || strings.HasPrefix(current, "claude") {
+			report = nil
+		}
 	}
 	current, currentOK := report["current"].(string)
 	newVersion, newOK := report["new"].(string)
-	if !ok || !currentOK || !newOK || report["delivered"] == true {
+	if report == nil || !currentOK || !newOK || report["delivered"] == true {
 		return ""
 	}
 	report["delivered"] = true
+	if key != "" {
+		reports[key] = report
+		state["reports"] = reports
+	}
 	state["report"] = report
 	delete(state, "pending")
 	delete(state, "asked")

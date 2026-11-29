@@ -12,11 +12,12 @@ import (
 	"purser-hook/internal/enforce"
 )
 
-func codeMapMain(args []string) int {
+func codeMapMain(args []string) (exitCode int) {
 	flags := flag.NewFlagSet("code-map", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	repo := flags.String("repo", "", "repository path")
 	budgetSeconds := flags.Float64("budget-seconds", 60, "completion budget in seconds")
+	completionToken := flags.String("completion-token", "", "internal completion ownership token")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *repo == "" || *budgetSeconds <= 0 || math.IsNaN(*budgetSeconds) || math.IsInf(*budgetSeconds, 0) {
 		return codeMapError(fmt.Errorf("usage: purser-hook code-map --repo <path> [--budget-seconds N]"))
 	}
@@ -32,13 +33,20 @@ func codeMapMain(args []string) int {
 		return codeMapError(err)
 	}
 	marker := filepath.Join(stateRoot(), "projects", contextio.ProjectKey(root), "code-map", "completion.lock")
-	path, status := enforce.RunCodeMapCompletion(root, stateRoot(), time.Duration(*budgetSeconds*float64(time.Second)))
-	removeErr := os.Remove(marker)
-	if _, err = fmt.Fprintf(os.Stdout, "CODE_MAP=%s STATUS=%s\n", path, status); err != nil {
-		return 1
+	if *completionToken != "" {
+		data, readErr := os.ReadFile(marker)
+		if readErr != nil || string(data) != *completionToken {
+			return codeMapError(fmt.Errorf("completion marker ownership changed"))
+		}
+		defer func() {
+			if err := enforce.ReleaseCodeMapCompletion(marker, *completionToken); err != nil {
+				fmt.Fprintf(os.Stderr, "Code map completion marker removal failed: %v\n", err)
+				exitCode = 1
+			}
+		}()
 	}
-	if removeErr != nil && !os.IsNotExist(removeErr) {
-		fmt.Fprintf(os.Stderr, "Code map completion marker removal failed: %v\n", removeErr)
+	path, status := enforce.RunCodeMapCompletion(root, stateRoot(), time.Duration(*budgetSeconds*float64(time.Second)))
+	if _, err = fmt.Fprintf(os.Stdout, "CODE_MAP=%s STATUS=%s\n", path, status); err != nil {
 		return 1
 	}
 	if status == "UNAVAILABLE" {

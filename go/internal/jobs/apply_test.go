@@ -270,6 +270,9 @@ func TestApplyPythonOracle(t *testing.T) {
 				if !reflect.DeepEqual(gotIndex, c.Index) {
 					t.Errorf("index got %#v want %#v", gotIndex, c.Index)
 				}
+				if _, err := os.Stat(filepath.Join(state, "async_jobs", id+".owner-lock")); err != nil {
+					t.Errorf("review refresh owner lock missing: %v", err)
+				}
 			}
 		})
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"purser-hook/internal/contextio"
 	"purser-hook/internal/enforce"
 	"purser-hook/internal/pluginroot"
 	"purser-hook/internal/retention"
@@ -485,21 +486,29 @@ func clearThreadRecords(root, worktree string) error {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
+		unlock, lockErr := contextio.LockFile(path + ".lock")
+		if lockErr != nil {
+			return lockErr
+		}
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {
+			_ = unlock()
 			return readErr
 		}
 		var record map[string]any
 		if json.Unmarshal(data, &record) != nil || record == nil {
+			_ = unlock()
 			continue
 		}
 		bound, _ := record["worktreePath"].(string)
 		config, _ := record["threadConfig"].(map[string]any)
 		nested, _ := config["worktreePath"].(string)
 		if bound != "" && !sameWorktree(bound, worktree) {
+			_ = unlock()
 			continue
 		}
 		if bound == "" && (nested == "" || !sameWorktree(nested, worktree)) {
+			_ = unlock()
 			continue
 		}
 		if bound != "" && sameWorktree(bound, worktree) {
@@ -508,6 +517,10 @@ func clearThreadRecords(root, worktree string) error {
 			clearNestedThreadConfig(record, worktree, "")
 		}
 		if err := writeJSONRecord(path, record); err != nil {
+			_ = unlock()
+			return err
+		}
+		if err := unlock(); err != nil {
 			return err
 		}
 	}

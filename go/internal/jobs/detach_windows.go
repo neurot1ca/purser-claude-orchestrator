@@ -26,11 +26,13 @@ const (
 )
 
 var (
-	kernel32            = syscall.NewLazyDLL("kernel32.dll")
-	user32              = syscall.NewLazyDLL("user32.dll")
-	getShellWindow      = user32.NewProc("GetShellWindow")
-	getWindowThreadPID  = user32.NewProc("GetWindowThreadProcessId")
-	waitForSingleObject = kernel32.NewProc("WaitForSingleObject")
+	kernel32             = syscall.NewLazyDLL("kernel32.dll")
+	user32               = syscall.NewLazyDLL("user32.dll")
+	getShellWindow       = user32.NewProc("GetShellWindow")
+	getWindowThreadPID   = user32.NewProc("GetWindowThreadProcessId")
+	waitForSingleObject  = kernel32.NewProc("WaitForSingleObject")
+	detachedParentLookup = detachedParent
+	detachedStart        = (*exec.Cmd).Start
 )
 
 // LaunchDetached starts argv as a host detached from the caller's process tree.
@@ -39,25 +41,39 @@ func LaunchDetached(argv, env []string, dir string) (pid int, identity int64, er
 	if len(argv) == 0 || argv[0] == "" {
 		return 0, 0, errors.New("detached command is empty")
 	}
-	parent, err := detachedParent()
+	parent, err := detachedParentLookup()
 	if err != nil {
 		return 0, 0, err
 	}
-	defer syscall.CloseHandle(parent)
-
-	command := proc.Hide(exec.Command(argv[0], argv[1:]...))
-	command.Env = env
-	command.Dir = dir
-	command.SysProcAttr.CreationFlags |= createBreakawayFromJob | createNewProcessGroup
-	// ParentProcess makes Go use STARTUPINFOEX and set EXTENDED_STARTUPINFO_PRESENT.
-	command.SysProcAttr.ParentProcess = parent
-	if len(argv) > 1 && argv[1] == "validate-apply" {
-		// The validation host's below-normal priority is inherited by its guards and workers.
-		proc.ConfigureBelowNormalPriority(command)
+	if parent != 0 {
+		defer syscall.CloseHandle(parent)
 	}
-	proc.Hide(command)
-	if err := command.Start(); err != nil {
-		return 0, 0, err
+
+	flags := uint32(createBreakawayFromJob | createNewProcessGroup)
+	var command *exec.Cmd
+	for {
+		command = proc.Hide(exec.Command(argv[0], argv[1:]...))
+		command.Env = env
+		command.Dir = dir
+		command.SysProcAttr.CreationFlags |= flags
+		// ParentProcess makes Go use STARTUPINFOEX and set EXTENDED_STARTUPINFO_PRESENT.
+		if parent != 0 {
+			command.SysProcAttr.ParentProcess = parent
+		}
+		if len(argv) > 1 && argv[1] == "validate-apply" {
+			// The validation host's below-normal priority is inherited by its guards and workers.
+			proc.ConfigureBelowNormalPriority(command)
+		}
+		proc.Hide(command)
+		if err := detachedStart(command); err != nil {
+			if parent == 0 && flags&createBreakawayFromJob != 0 && errors.Is(err, syscall.ERROR_ACCESS_DENIED) {
+				// Restrictive jobs can deny breakaway when no desktop parent is available.
+				flags &^= createBreakawayFromJob
+				continue
+			}
+			return 0, 0, err
+		}
+		break
 	}
 	pid = command.Process.Pid
 	identity, alive, err := processIdentity(uint32(pid))
@@ -100,7 +116,7 @@ func detachedParent() (syscall.Handle, error) {
 		}
 	}
 	if pid == 0 {
-		return 0, errors.New("desktop shell parent unavailable")
+		return 0, nil
 	}
 	// Go duplicates the child's std handles into ParentProcess, which needs PROCESS_DUP_HANDLE.
 	parent, err := syscall.OpenProcess(processCreateProcess|processDupHandle, false, pid)

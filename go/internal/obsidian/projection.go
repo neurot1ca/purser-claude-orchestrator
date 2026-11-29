@@ -56,7 +56,8 @@ func ProjectionSettings(configData []byte, envVault, explicitVault *string) (boo
 		configured, _ = config["obsidian_vault_root"].(string)
 	}
 	if explicitVault != nil {
-		return true, absoluteVault(*explicitVault)
+		root := absoluteVault(*explicitVault)
+		return root != "", root
 	}
 	if !enabled {
 		return false, ""
@@ -73,7 +74,9 @@ func ProjectionSettings(configData []byte, envVault, explicitVault *string) (boo
 }
 
 func absoluteVault(value string) string {
-	if strings.TrimSpace(value) == "" || !filepath.IsAbs(value) {
+	value = strings.TrimSpace(value)
+	portable := strings.ReplaceAll(value, "/", `\`)
+	if value == "" || strings.HasPrefix(portable, `\\`) || strings.HasPrefix(portable, `\?\`) || strings.HasPrefix(portable, `\.\`) || !filepath.IsAbs(value) {
 		return ""
 	}
 	return filepath.Clean(value)

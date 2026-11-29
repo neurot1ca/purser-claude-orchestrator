@@ -155,6 +155,7 @@ func startSupervisedCommand(ctx context.Context, cmd *exec.Cmd, receipt string) 
 	}
 	s := &supervisedCommand{receipt: receipt, copies: make(chan error, 3)}
 	launch := proc.Launch{Args: cmd.Args, Env: cmd.Env, Dir: cmd.Dir}
+	proc.CopyLaunchOptions(cmd, &launch)
 	var inherited []*os.File
 	defer func() {
 		for _, file := range inherited {

@@ -30,7 +30,7 @@ type Result struct {
 	Record map[string]any `json:"record"`
 }
 
-var secretValue = regexp.MustCompile(`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{20,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bAKIA[A-Z0-9]{16}\b|\bBearer\s+[A-Za-z0-9._~+/-]{12,}`)
+var secretValue = regexp.MustCompile(`(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----|(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{20,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bAKIA[A-Z0-9]{16}\b|\bBearer\s+[A-Za-z0-9._~+/-]{12,}`)
 var fileExtension = regexp.MustCompile(`\.[A-Za-z0-9]+$`)
 
 var replaceFile = os.Rename
@@ -477,6 +477,11 @@ func stringList(value any) ([]string, bool) {
 func stringValue(value any) string { result, _ := value.(string); return result }
 
 func containsSecret(value any) bool { return secretAt(value, nil) }
+
+// RedactText replaces credential-shaped spans recognized by the session ledger.
+func RedactText(value string) string {
+	return secretValue.ReplaceAllString(value, "[[REDACTED]]")
+}
 
 func secretAt(value any, location []string) bool {
 	switch item := value.(type) {

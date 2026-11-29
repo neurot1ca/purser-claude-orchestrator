@@ -156,3 +156,74 @@ func TestDetachedSurvivesLauncherExitAndChecksCreationIdentity(t *testing.T) {
 		t.Fatal("creation identity still matched after the detached process exited")
 	}
 }
+
+func TestDetachedStartRetriesOnlyParentlessBreakawayDenial(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		parent bool
+		err    error
+		calls  int
+	}{
+		{"parentless access denied", false, syscall.ERROR_ACCESS_DENIED, 2},
+		{"desktop parent access denied", true, syscall.ERROR_ACCESS_DENIED, 1},
+		{"other launch failure", false, syscall.ERROR_FILE_NOT_FOUND, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			oldParent, oldStart := detachedParentLookup, detachedStart
+			t.Cleanup(func() { detachedParentLookup, detachedStart = oldParent, oldStart })
+			var parent syscall.Handle
+			if test.parent {
+				var err error
+				parent, err = syscall.OpenProcess(processCreateProcess|processDupHandle, false, uint32(os.Getpid()))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			detachedParentLookup = func() (syscall.Handle, error) { return parent, nil }
+			var previous *exec.Cmd
+			calls := 0
+			detachedStart = func(command *exec.Cmd) error {
+				calls++
+				wantFlags := uint32(createNewProcessGroup | 0x08000000 | 0x00004000) // no window, below normal
+				if calls == 1 {
+					wantFlags |= createBreakawayFromJob
+				}
+				if command == previous || command.SysProcAttr.CreationFlags != wantFlags || !command.SysProcAttr.HideWindow || command.SysProcAttr.ParentProcess != parent {
+					t.Fatalf("attempt %d: reused=%t attributes=%+v", calls, command == previous, command.SysProcAttr)
+				}
+				previous = command
+				return &os.PathError{Op: "fork/exec", Path: command.Path, Err: test.err}
+			}
+			_, _, err := LaunchDetached([]string{os.Args[0], "validate-apply"}, os.Environ(), "")
+			if !errors.Is(err, test.err) || calls != test.calls {
+				t.Fatalf("calls=%d, err=%v; want calls=%d, err=%v", calls, err, test.calls, test.err)
+			}
+		})
+	}
+}
+
+func TestDetachedLaunchWithoutDesktopParent(t *testing.T) {
+	if os.Getenv("PURSER_DETACH_NO_PARENT_CHILD") == "1" {
+		return
+	}
+	old := detachedParentLookup
+	detachedParentLookup = func() (syscall.Handle, error) { return 0, nil }
+	t.Cleanup(func() { detachedParentLookup = old })
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PURSER_DETACH_NO_PARENT_CHILD", "1")
+	env := os.Environ()
+	pid, identity, err := LaunchDetached([]string{exe, "-test.run=^TestDetachedLaunchWithoutDesktopParent$"}, env, "")
+	if err != nil {
+		t.Fatalf("launch without shell parent: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for IdentityMatches(pid, identity) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if IdentityMatches(pid, identity) {
+		t.Fatal("parentless detached test process did not exit")
+	}
+}

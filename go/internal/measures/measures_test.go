@@ -92,3 +92,63 @@ func TestSyncProjectionSafetyAndDisabled(t *testing.T) {
 		t.Fatalf("disabled projection wrote output: %v", err)
 	}
 }
+
+func TestSyncBoundsAndRedactsReportsAndSeparatesOutputs(t *testing.T) {
+	vault, plugin := t.TempDir(), t.TempDir()
+	t.Setenv("PURSER_OBSIDIAN_VAULT", vault)
+	t.Setenv("CLAUDE_PLUGIN_ROOT", plugin)
+	config := filepath.Join(plugin, ".claude", "hooks", "orchestrator", "config.json")
+	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(config, `{"obsidian_projection":{"enabled":true,"vault_root":"`+strings.ReplaceAll(vault, `\`, `\\`)+`"}}`)
+
+	first := filepath.Join(t.TempDir(), "first")
+	write(filepath.Join(first, "NEXT.md"), "## Measurements ledger\n- **Foo + Bar.** Result: done; docs/report.md\n- **Foo Bar.** Result: done; docs/large.md\n")
+	write(filepath.Join(first, "docs", "report.md"), "token: ghp_1234567890abcdef1234567890\n")
+	write(filepath.Join(first, "docs", "large.md"), strings.Repeat("x", reportCopyLimit+1))
+	if count, err := Sync(context.Background(), first); err != nil || count != 2 {
+		t.Fatalf("first sync = %d, %v", count, err)
+	}
+	key := projectFolder(vault, first)
+	dir := filepath.Join(vault, "Measurements", key)
+	for _, name := range []string{"foo-bar.md", "foo-bar-2.md"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("item note %s missing: %v", name, err)
+		}
+	}
+	copyPath := filepath.Join(dir, "Reports", "docs-report.md")
+	copied, err := os.ReadFile(copyPath)
+	if err != nil || strings.Contains(string(copied), "ghp_1234567890abcdef1234567890") || !strings.Contains(string(copied), "REDACTED") {
+		t.Fatalf("report copy is not redacted: %v %q", err, copied)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Reports", "docs-large.md")); !os.IsNotExist(err) {
+		t.Fatalf("oversize report was copied: %v", err)
+	}
+	view := filepath.Join(vault, "Views", "Measurements-"+key+".base")
+	if _, err := os.Stat(view); err != nil {
+		t.Fatalf("project view missing: %v", err)
+	}
+
+	second := filepath.Join(t.TempDir(), "second")
+	write(filepath.Join(second, "NEXT.md"), "## Measurements ledger\n- **Other.** Result: done\n")
+	if _, err := Sync(context.Background(), second); err != nil {
+		t.Fatal(err)
+	}
+	secondView := filepath.Join(vault, "Views", "Measurements-"+projectFolder(vault, second)+".base")
+	if secondView == view {
+		t.Fatal("separate projects share a view path")
+	}
+	if _, err := os.Stat(view); err != nil {
+		t.Fatalf("second project replaced first view: %v", err)
+	}
+}

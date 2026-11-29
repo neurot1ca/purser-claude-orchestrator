@@ -55,9 +55,11 @@ func Update(stateRoot, component, reason, pathClass string, failed bool) (err er
 	}()
 
 	health := map[string]any{"schema_version": 1, "status": "OK", "failure_count": int64(0)}
+	malformed := false
 	if data, readErr := os.ReadFile(path); readErr == nil {
 		if err := json.Unmarshal(data, &health); err != nil || health == nil {
-			return errors.New("invalid existing health file")
+			health = map[string]any{"schema_version": 1, "status": "OK", "failure_count": int64(0)}
+			malformed = true
 		}
 	} else if !os.IsNotExist(readErr) {
 		return readErr
@@ -65,6 +67,13 @@ func Update(stateRoot, component, reason, pathClass string, failed bool) (err er
 	components, ok := health["components"].(map[string]any)
 	if !ok {
 		components = map[string]any{}
+	}
+	if malformed {
+		components["health-file"] = map[string]any{
+			"component": "health-file", "status": "DEGRADED", "path_class": "telemetry",
+			"last_error_code": "MALFORMED_HEALTH_FILE", "lifetime_failures": int64(1), "consecutive_failures": int64(1),
+		}
+		health["malformed_record_count"] = number(health["malformed_record_count"]) + 1
 	}
 	previous, _ := components[component].(map[string]any)
 	if previous == nil {

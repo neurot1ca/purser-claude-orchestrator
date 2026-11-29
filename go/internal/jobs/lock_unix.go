@@ -3,12 +3,24 @@
 package jobs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
 )
 
 type OwnershipLock struct{ file *os.File }
+
+var ownershipFlock = syscall.Flock
+
+func flockRetry(fd int, how int) error {
+	for {
+		err := ownershipFlock(fd, how)
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+}
 
 func AcquireOwnership(dir, jobID string) (*OwnershipLock, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -18,7 +30,7 @@ func AcquireOwnership(dir, jobID string) (*OwnershipLock, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := flockRetry(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -26,7 +38,7 @@ func AcquireOwnership(dir, jobID string) (*OwnershipLock, error) {
 }
 
 func (l *OwnershipLock) Release() error {
-	err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+	err := flockRetry(int(l.file.Fd()), syscall.LOCK_UN)
 	closeErr := l.file.Close()
 	if err != nil {
 		return err

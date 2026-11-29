@@ -160,6 +160,15 @@ func TestOpenCodeFakeExecutable(t *testing.T) {
 	if capture == "" {
 		return
 	}
+	if stdinCapture := os.Getenv("PURSER_OPENCODE_STDIN_CAPTURE"); stdinCapture != "" {
+		prompt, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(stdinCapture, prompt, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	args := os.Args
 	for index, arg := range args {
 		if arg == "--" {
@@ -208,7 +217,7 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 				write(t, filepath.Join(repo, name), body)
 			}
 			if mode == "unsupported" {
-				write(t, filepath.Join(repo, "app.py"), "def uncovered():\n    return 1\n")
+				write(t, filepath.Join(repo, "app.ts"), "export function uncovered(): number { return 1 }\n")
 			}
 			git("add", "-A")
 			git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
@@ -470,6 +479,8 @@ func TestOpenCodeHostDirectoryFollowsAssignedWorktree(t *testing.T) {
 			}
 			capture := filepath.Join(root, "launch capture.json")
 			t.Setenv("PURSER_OPENCODE_CAPTURE", capture)
+			stdinCapture := filepath.Join(root, "stdin capture")
+			t.Setenv("PURSER_OPENCODE_STDIN_CAPTURE", stdinCapture)
 			t.Setenv("PWD", repo)
 			writeHostTestJSON(t, filepath.Join(dir, hostTestID+".launch"), map[string]any{
 				"name": "codex", "agent": "opencode", "codexBin": []string{executable, "-test.run=TestOpenCodeFakeExecutable", "--"},
@@ -495,6 +506,10 @@ func TestOpenCodeHostDirectoryFollowsAssignedWorktree(t *testing.T) {
 			}
 			if err := json.Unmarshal(data, &launch); err != nil {
 				t.Fatal(err)
+			}
+			wantPrompt := "inspect" + worktreeRootNote
+			if prompt, err := os.ReadFile(stdinCapture); err != nil || string(prompt) != wantPrompt {
+				t.Fatalf("OpenCode stdin prompt = %q, %v; want %q", prompt, err, wantPrompt)
 			}
 			want, err := OpenCodeDirectory(worktree, workerDirectory)
 			if err != nil {

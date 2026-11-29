@@ -2,6 +2,7 @@ package contextio
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,6 +169,29 @@ func TestFollowupHintsKeepsSameSessionJobOnCompact(t *testing.T) {
 	root, project, session := followupHintFixture(t, "RUNNING", nil)
 	if got := followupHints(root, project, session, "compact", ""); !strings.Contains(got, "call codex_result when it finishes") {
 		t.Fatalf("same-session compact hint = %q, want waiter instruction", got)
+	}
+}
+
+func TestFollowupHintsSortsNewestBeforeLimitingCandidates(t *testing.T) {
+	root, project, session := followupHintFixture(t, "RUNNING", nil)
+	jobs := filepath.Join(root, "async_jobs")
+	for i := 0; i < 256; i++ {
+		path := filepath.Join(jobs, fmt.Sprintf("%064x.json", i))
+		if err := os.WriteFile(path, []byte(`{}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newest := filepath.Join(jobs, hashText("call")+".json")
+	now := time.Now().Add(time.Second)
+	if err := os.Chtimes(newest, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := followupHints(root, project, session, "startup", ""); !strings.Contains(got, "call codex_result when it finishes") {
+		t.Fatalf("newest job was dropped before candidate limit: %q", got)
 	}
 }
 

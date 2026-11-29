@@ -34,6 +34,14 @@ func TestRemoteCommitMessageError(t *testing.T) {
 	if got := remoteCommitMessageError(map[string]any{"commitMessage": strings.Repeat("a", 200)}); got != "" {
 		t.Fatalf("rejected valid commit message: %s", got)
 	}
+	for _, control := range []byte{0, 1, 8, 11, 12, 13, 31} {
+		if got := remoteCommitMessageError(map[string]any{"commitMessage": "message" + string(control)}); got == "" {
+			t.Errorf("accepted control byte %#x", control)
+		}
+	}
+	if got := remoteCommitMessageError(map[string]any{"commitMessage": "line\nwith\ttab"}); got != "" {
+		t.Fatalf("rejected permitted newline or tab: %s", got)
+	}
 }
 
 func TestRemoteCommitAppliedRefusals(t *testing.T) {
@@ -98,6 +106,29 @@ func TestRemoteCommitAppliedCommitsAndPushes(t *testing.T) {
 	unchanged := map[string]any{"structuredContent": map[string]any{"applied": true, "paths": []any{"change.txt"}}}
 	if got := remoteCommitApplied(repo, map[string]any{"commitMessage": "nothing to commit"}, unchanged); !strings.Contains(got, "git commit failed") {
 		t.Fatalf("unchanged path did not refuse empty commit: %q", got)
+	}
+}
+
+func TestRemoteCommitAppliedReportsPushFailureAfterLocalCommit(t *testing.T) {
+	repo := t.TempDir()
+	gitMCPTest(t, repo, "init", "-q")
+	gitMCPTest(t, repo, "config", "user.name", "fixture")
+	gitMCPTest(t, repo, "config", "user.email", "fixture@example.invalid")
+	if err := os.WriteFile(filepath.Join(repo, "change.txt"), []byte("before\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitMCPTest(t, repo, "add", "change.txt")
+	gitMCPTest(t, repo, "commit", "-m", "base")
+	gitMCPTest(t, repo, "remote", "add", "origin", filepath.Join(t.TempDir(), "missing.git"))
+	if err := os.WriteFile(filepath.Join(repo, "change.txt"), []byte("after\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := map[string]any{"content": []any{map[string]any{"type": "text", "text": "applied"}}, "structuredContent": map[string]any{"applied": true, "paths": []any{"change.txt"}}}
+	if failure := remoteCommitApplied(repo, map[string]any{"commitMessage": "remote apply"}, result); failure != "" {
+		t.Fatalf("local commit reported as failed: %s", failure)
+	}
+	if result["commit"] == nil || result["pushFailed"] == nil || result["isError"] == true || !strings.Contains(string(result["content"].([]any)[1].(map[string]any)["text"].(string)), "git push failed") {
+		t.Fatalf("local success and push failure not reported separately: %#v", result)
 	}
 }
 

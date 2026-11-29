@@ -65,7 +65,7 @@ func RunWorktreeSetup(worktreePath string, setup profile.WorktreeSetup) Worktree
 		if shell == "" {
 			shell = "cmd.exe"
 		}
-		args = []string{"/c", *setup.Setup}
+		args = []string{"/d", "/s", "/c", *setup.Setup}
 	} else {
 		shell = "/bin/sh"
 		args = []string{"-c", *setup.Setup}
@@ -76,7 +76,7 @@ func RunWorktreeSetup(worktreePath string, setup profile.WorktreeSetup) Worktree
 	if runtime.GOOS == "windows" {
 		field := reflect.ValueOf(command.SysProcAttr).Elem().FieldByName("CmdLine")
 		if field.IsValid() && field.CanSet() {
-			field.SetString(shell + " /c \"" + *setup.Setup + "\"")
+			field.SetString(windowsSetupCommandLine(shell, *setup.Setup))
 		}
 	}
 	output := &setupTail{}
@@ -101,6 +101,10 @@ func RunWorktreeSetup(worktreePath string, setup profile.WorktreeSetup) Worktree
 		}
 	}
 	return WorktreeSetupResult{Failure: failure}
+}
+
+func windowsSetupCommandLine(shell, setup string) string {
+	return `"` + shell + `" /d /s /c "` + setup + `"`
 }
 
 func bytesToPythonText(value []byte) string {

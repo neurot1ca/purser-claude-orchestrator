@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"purser-hook/internal/contextio"
 	"purser-hook/internal/fsretry"
 	"purser-hook/internal/jobs"
 	"purser-hook/internal/proc"
@@ -141,14 +142,18 @@ func remoteCommitApplied(repo string, args, result map[string]any) string {
 	if out, e := run("git", append([]string{"commit", "--only", "-m", msg, "--"}, paths...)...); e != nil {
 		return "git commit failed: " + out
 	}
-	if out, e := run("git", "push", "origin", "HEAD"); e != nil {
-		return "git push failed: " + out
-	}
 	hash, e := run("git", "rev-parse", "HEAD")
 	if e != nil {
 		return "git rev-parse failed: " + hash
 	}
 	result["commit"] = hash
+	if out, e := run("git", "push", "origin", "HEAD"); e != nil {
+		message := "git push failed: " + out
+		result["pushFailed"] = message
+		if content, ok := result["content"].([]any); ok {
+			result["content"] = append(content, map[string]any{"type": "text", "text": message})
+		}
+	}
 	return ""
 }
 
@@ -158,6 +163,9 @@ func remoteCommitMessageError(args map[string]any) string {
 		return "commitMessage must be nonempty English text (max 200 characters)"
 	}
 	for _, r := range msg {
+		if r < 32 && r != '\n' && r != '\t' {
+			return "commitMessage contains an ASCII control character"
+		}
 		if r > 127 {
 			return "commitMessage must be English ASCII text"
 		}
@@ -198,7 +206,17 @@ func remoteHostRead(c *remoteConfig, args map[string]any) map[string]any {
 		}
 		p = resolved
 	}
-	b, err := os.ReadFile(p)
+	f, err := os.Open(p)
+	if err != nil {
+		return legacyError(nil, err.Error())
+	}
+	defer f.Close()
+	if info, statErr := f.Stat(); statErr != nil {
+		return legacyError(nil, statErr.Error())
+	} else if info.Size() > 400<<10 {
+		return legacyError(nil, "file exceeds 400 KB")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, (400<<10)+1))
 	if err != nil {
 		return legacyError(nil, err.Error())
 	}
@@ -243,7 +261,17 @@ func remoteValidationAt(root, repo, id string) map[string]any {
 	}
 	key := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(abs))))
 	path := filepath.Join(root, "apply_validation", hex.EncodeToString(key[:]), id+".json")
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return legacyError(nil, err.Error())
+	}
+	defer f.Close()
+	if info, statErr := f.Stat(); statErr != nil {
+		return legacyError(nil, statErr.Error())
+	} else if info.Size() > 400<<10 {
+		return legacyError(nil, "validation record exceeds 400 KB")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, (400<<10)+1))
 	if err != nil {
 		return legacyError(nil, err.Error())
 	}
@@ -256,8 +284,13 @@ func remoteValidationAt(root, repo, id string) map[string]any {
 	}
 	text := string(b)
 	if status := record["status"]; status != "passed" && status != "running" && status != "pending" {
-		log, readErr := os.ReadFile(strings.TrimSuffix(path, ".json") + ".log")
+		logFile, readErr := os.Open(strings.TrimSuffix(path, ".json") + ".log")
 		if readErr == nil {
+			log, readErr := io.ReadAll(io.LimitReader(logFile, (400<<10)+1))
+			_ = logFile.Close()
+			if readErr != nil {
+				log = nil
+			}
 			lines := strings.Split(strings.TrimRight(string(log), "\r\n"), "\n")
 			if len(lines) > 200 {
 				lines = lines[len(lines)-200:]
@@ -283,6 +316,11 @@ func remoteHostWrite(c *remoteConfig, args map[string]any) map[string]any {
 		return legacyError(nil, "file exceeds 400 KB")
 	}
 	path := filepath.Join(c.repo, "NEXT.md")
+	unlock, err := contextio.LockFile(path + ".lock")
+	if err != nil {
+		return legacyError(nil, err.Error())
+	}
+	defer unlock()
 	current, err := os.ReadFile(path)
 	if err != nil {
 		return legacyError(nil, err.Error())
@@ -532,12 +570,17 @@ func remoteMain(args []string) int {
 	}
 	cfg := &remoteConfig{repo: canonical, session: "remote-process"}
 	handler := remoteHTTPHandler(token, cfg)
-	server := &http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	server := remoteHTTPServer(*addr, handler)
 	if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	return 0
+}
+
+func remoteHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 }
 
 func remoteHTTPHandler(token string, cfg *remoteConfig) http.Handler {

@@ -24,3 +24,11 @@ func TestProcEntryVanished(t *testing.T) {
 		})
 	}
 }
+
+func TestProcEntryPermissionDeniedIsNotVanished(t *testing.T) {
+	for _, err := range []error{syscall.EACCES, syscall.EPERM} {
+		if !procEntryPermissionDenied(err) || procEntryVanished(err) {
+			t.Fatalf("permission error %v not classified as unknown", err)
+		}
+	}
+}

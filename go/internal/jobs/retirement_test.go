@@ -8,10 +8,40 @@ import (
 	"testing"
 	"time"
 
+	"purser-hook/internal/contextio"
 	"purser-hook/internal/retention"
 )
 
 func retirementID(ch byte) string { return strings.Repeat(string(ch), 64) }
+
+func TestSaveRecordUsesThreadRecordLock(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "threads")
+	record := map[string]any{"thread_id": "locked-thread", "cwd": "before"}
+	unlock, err := contextio.LockFile(RecordPath(dir, "locked-thread") + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- SaveRecord(dir, record) }()
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case err := <-done:
+		_ = unlock()
+		t.Fatalf("thread write did not wait for record lock: %v", err)
+	default:
+	}
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("thread write did not resume after lock release")
+	}
+}
 
 func TestSameWorktreeUsesResolvedPathIdentity(t *testing.T) {
 	base := t.TempDir()

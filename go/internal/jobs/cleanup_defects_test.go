@@ -40,8 +40,8 @@ func TestCleanupStaleCorruptJobDoesNotBlockSweep(t *testing.T) {
 	if err := cleanupJobs(root, tmp, cleanupNow(), false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(oldTemp); !os.IsNotExist(err) {
-		t.Fatalf("stale temporary directory retained: %v", err)
+	if _, err := os.Stat(oldTemp); err != nil {
+		t.Fatalf("unowned Go build directory removed: %v", err)
 	}
 	quarantined, err := filepath.Glob(corrupt + ".corrupt-*")
 	if err != nil || len(quarantined) != 1 {
@@ -149,5 +149,37 @@ func TestCleanupTerminalJobLockPreservesHeldMarker(t *testing.T) {
 	cleanupTerminalJobLock(dir, id)
 	if _, err := os.Stat(filepath.Join(dir, id+".owner-lock")); err != nil {
 		t.Fatalf("held ownership marker was removed: %v", err)
+	}
+}
+
+func TestMakeCleanupWritableDoesNotSkipParentAfterFileSymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, []byte("keep"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "link")); err != nil {
+		t.Skipf("file symlink unavailable: %v", err)
+	}
+	readonly := filepath.Join(root, "readonly")
+	if err := os.WriteFile(readonly, []byte("change mode"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	if !makeCleanupWritable(root) {
+		t.Fatal("makeCleanupWritable reported failure")
+	}
+	info, err := os.Stat(readonly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0200 == 0 {
+		t.Fatal("file after symlink was skipped")
+	}
+	targetInfo, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if targetInfo.Mode().Perm()&0200 != 0 {
+		t.Fatalf("symlink target was followed: mode=%v", targetInfo.Mode().Perm())
 	}
 }
