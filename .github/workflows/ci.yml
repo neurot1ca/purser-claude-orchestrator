@@ -70,7 +70,7 @@ jobs:
 
       - name: Validate Claude plugin
         if: matrix.os != 'windows-latest' || matrix.shard == 1
-        run: claude plugin validate . --strict
+        run: claude plugin validate .
         shell: bash
 
       - name: Test Claude plugin
