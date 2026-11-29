@@ -22,7 +22,7 @@ async function observeClaudeWork($, e) {
       }
       return `${$.plugin.root}/bin/${platformBinary(goos, goarch)}`
     })().catch(error => { binaryPath = undefined; throw error })
-    const result = await $.process.run([await binaryPath, 'claude-work'], { cwd: e.cwd, stdin: JSON.stringify(e), timeoutMs: e.hook_event_name === 'SessionEnd' ? 700 : 250 })
+    const result = await $.process.run([await binaryPath, 'claude-work'], { cwd: e.cwd, stdin: JSON.stringify(e), timeoutMs: e.hook_event_name === 'SessionEnd' ? 700 : 2000 })
     if (result.exitCode !== 0) throw new Error('Claude work observer failed')
   } catch {
     if (!reported.has(session)) {

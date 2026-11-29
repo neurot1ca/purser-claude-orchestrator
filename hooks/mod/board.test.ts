@@ -124,7 +124,7 @@ test('draws cached Codex and real-shaped Claude rows in the pane and keeps the p
     ['bundle_artifacts/run-bundle.json']: JSON.stringify(files.bundles['run-bundle']),
     [`claude_work/${projectKey}-${claudeId}.json`]: JSON.stringify(realClaudeRecord),
   }
-  on('process.run', () => ({ value: { exitCode: 0, stdout: `${repoRoot}\n`, stderr: '' } }))
+  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'git' ? `${repoRoot}\n` : projectKey, stderr: '' } }))
   on('session.cwd', () => paneCwdUnavailable ? { deny: 'cwd unavailable in pane' } : { value: repoRoot })
   on('session.id', () => ({ value: 'board-fixture' }))
   on('fs.list', (_$, e) => {
@@ -158,7 +158,8 @@ test('draws cached Codex and real-shaped Claude rows in the pane and keeps the p
     props: { hasSurvey: false, isWorking: false, maxRows: 12, bodyColumns: 100, scroll: { offset: 0, bodyRows: 12 }, view: {} },
   })
   expect(logs).toEqual([])
-  expect(listed).toHaveLength(4)
+  expect(listed).toHaveLength(5)
+  expect(listed.some(path => path.replace(/\\/g, '/').toLowerCase().endsWith(`/projects/${projectKey}`))).toBe(true)
   expect(listed.some(path => path.replace(/\\/g, '/').toLowerCase().endsWith('/custom/claude/purser/async_jobs'))).toBe(true)
   expect(listed.some(path => path.replace(/\\/g, '/').toLowerCase().endsWith('/.orchestrator'))).toBe(true)
   expect(listed.some(path => path.replace(/\\/g, '/').toLowerCase().endsWith('/bundle_artifacts'))).toBe(true)
@@ -326,6 +327,8 @@ test('reads only bounded current-project Claude subagents and refreshes both UI 
     e.name === 'USERPROFILE' ? 'C:\\Users\\test' : e.name === 'OSTYPE' ? 'linux-gnu' : e.name === 'HOSTTYPE' ? 'x86_64' : undefined }))
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(repoRoot))
   const key = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 16)
+  const otherDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('/other-project'))
+  const otherKey = [...new Uint8Array(otherDigest)].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 16)
   const parentTranscript = '/home/test/.claude/projects/p/session-1.jsonl'
   const agentTranscript = '/home/test/.claude/projects/p/session-1/subagents/agent-agent-1.jsonl'
   const good = { ...claudeRecord, state: 'running', project_key: key, agent_id: 'agent-1', session_id: 'session-1',
@@ -341,7 +344,7 @@ test('reads only bounded current-project Claude subagents and refreshes both UI 
   let transcriptReads = 0
   let transcriptSize = 8192
   let transcriptLocked = false
-  on('process.run', () => ({ value: { exitCode: 0, stdout: `${repoRoot}\n`, stderr: '' } }))
+  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'git' ? `${repoRoot}\n` : repoRoot === '/repo' ? key : otherKey, stderr: '' } }))
   on('session.cwd', () => ({ value: repoRoot }))
   on('fs.list', (_$, e) => {
     const path = e.path.replace(/\\/g, '/')
@@ -437,13 +440,13 @@ test('Claude listing and read failures leave Codex rows refreshing', async ($, o
     const { Text } = $.ui.resolve(e)
     return Text({ children: 'Other mod status' })
   })
-  mock.env(on, { OS: 'Linux', HOME: '/home/test' })
+  mock.env(on, { OS: 'Linux', OSTYPE: 'linux-gnu', HOSTTYPE: 'x86_64', HOME: '/home/test' })
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('/repo'))
   const key = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 16)
   let failure = 'EACCES'
   let label = ''
   on('session.cwd', () => ({ value: '/repo' }))
-  on('process.run', () => ({ value: { exitCode: 0, stdout: '/repo\n', stderr: '' } }))
+  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'git' ? '/repo\n' : key, stderr: '' } }))
   on('fs.list', (_$, e) => {
     if (e.path.replace(/\\/g, '/').endsWith('/claude_work')) return failure === 'read'
       ? { value: [{ name: `${key}-${claudeRecord.id}.json`, kind: 'file', size: 100, isLink: false }] }
@@ -496,7 +499,7 @@ test('a missing async jobs directory is empty and does not log a refresh failure
   const repoRoot = '/repo'
   mock.env(on, { OS: 'Linux', HOME: '/home/test', OSTYPE: 'linux-gnu', HOSTTYPE: 'x86_64' })
   const logs: string[] = []
-  on('process.run', () => ({ value: { exitCode: 0, stdout: `${repoRoot}\n`, stderr: '' } }))
+  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'git' ? `${repoRoot}\n` : '816fc349d3faebf8\n', stderr: '' } }))
   on('session.cwd', () => ({ value: repoRoot }))
   on('session.id', () => ({ value: 'board-empty' }))
   on('fs.list', () => ({ deny: 'ENOENT: no such file or directory' }))
@@ -546,7 +549,7 @@ test('one board read failure stays quiet and a later success clears it', async (
       e.name === 'OSTYPE' ? 'linux-gnu' : e.name === 'HOSTTYPE' ? 'x86_64' : undefined,
   }))
   on('process.run', (_$, e) => ({
-    value: { exitCode: 0, stdout: e.init.stdin ? '' : '/repo\n', stderr: '' },
+    value: { exitCode: 0, stdout: e.argv[1] === 'project-key' ? '816fc349d3faebf8\n' : e.init.stdin ? '' : '/repo\n', stderr: '' },
   }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.id', () => ({ value: 'board-recovery' }))
@@ -579,7 +582,7 @@ test('board read errors fail silently until repeated and log once per session', 
       e.name === 'OSTYPE' ? 'linux-gnu' : e.name === 'HOSTTYPE' ? 'x86_64' : undefined,
   }))
   on('process.run', (_$, e) => ({
-    value: { exitCode: 0, stdout: e.init.stdin ? '' : '/repo\n', stderr: '' },
+    value: { exitCode: 0, stdout: e.argv[1] === 'project-key' ? '816fc349d3faebf8\n' : e.init.stdin ? '' : '/repo\n', stderr: '' },
   }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.id', () => ({ value: 'board-error' }))

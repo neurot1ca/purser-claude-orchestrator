@@ -1,4 +1,5 @@
 import { stateRoot } from './state-root.js'
+import { projectKeyForCwd } from './project-key.js'
 import { cachedProjectJobs } from './board.js'
 import type { BoardFiles } from './board.js'
 
@@ -269,9 +270,9 @@ export function parseSelectedAgents(raw: string): SelectedAgents {
   }
   const agents = ['codex', 'agy', 'claude', 'opencode', 'cursor']
   const role = values.get('roles.coder')
-  const coder = values.get('coding.coder_agent') ?? (role === 'codex' ? role : undefined)
+  const coder = values.get('coding.coder_agent') ?? (agents.includes(role ?? '') ? role : undefined)
   const selected: SelectedAgents = {}
-  if (!invalid.has('coder') && coder && agents.includes(coder) && (role ?? 'codex') === coder) selected.coder = coder
+  if (!invalid.has('coder') && coder && agents.includes(coder) && (role === undefined || role === coder)) selected.coder = coder
   if (invalid.has('reviewer') || values.get('roles.reviewer') === 'none') return selected
   const reviewer = values.get('reviewer.selected.agent') ?? values.get('coding.reviewer1_agent') ?? values.get('roles.reviewer')
   if (reviewer && agents.includes(reviewer)) {
@@ -288,10 +289,20 @@ export async function readSelectedAgents($): Promise<SelectedAgents> {
     const os = await $.env.get('OS')
     const home = os === 'Windows_NT' ? await $.env.get('USERPROFILE') : await $.env.get('HOME')
     if (!home) return {}
-    const dir = `${home.replace(/[\\/]+$/, '')}/.orchestrator`
-    const entry = (await $.fs.list(dir)).find(entry => entry.name === 'config.toml' && entry.kind === 'file')
+    const [purserState, claudeConfig] = await Promise.all([$.env.get('PURSER_STATE_DIR'), $.env.get('CLAUDE_CONFIG_DIR')])
+    const base = home.replace(/[\\/]+$/, '')
+    const runtime = stateRoot({ purserState, claudeConfig, home })
+    let cwd: string | undefined
+    try { cwd = await $.session.cwd() } catch { /* Some render contexts do not expose a cwd. */ }
+    const key = cwd ? await projectKeyForCwd($, cwd).catch(() => undefined) : undefined
+    const projectDir = key && runtime ? `${runtime}/projects/${key}` : undefined
+    const projectEntry = projectDir
+      ? (await $.fs.list(projectDir).catch(() => [])).find(entry => entry.name === 'roles.toml' && entry.kind === 'file')
+      : undefined
+    const globalDir = `${base}/.orchestrator`
+    const entry = projectEntry ?? (await $.fs.list(globalDir)).find(entry => entry.name === 'config.toml' && entry.kind === 'file')
     if (!entry || !finite(entry.size) || entry.size < 0 || entry.size > 65536) return {}
-    const path = `${dir}/config.toml`
+    const path = projectEntry ? `${projectDir}/roles.toml` : `${globalDir}/config.toml`
     if (finite(entry.mtimeMs) && selectedCache?.path === path && selectedCache.mtime === entry.mtimeMs && selectedCache.size === entry.size) return selectedCache.selected
     const selected = parseSelectedAgents(await $.fs.read(path))
     selectedCache = finite(entry.mtimeMs) ? { path, mtime: entry.mtimeMs, size: entry.size, selected } : undefined

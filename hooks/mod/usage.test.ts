@@ -43,12 +43,12 @@ test('shows selected agents after Codex and keeps free sourced from board reads'
     expect(pillSvg(pill)).toContain(`<title>${pill.detail}</title>`)
   }
   mock.clock(on)
-  mock.env(on, { OS: 'Linux', HOME: '/home/test' })
+  mock.env(on, { OS: 'Linux', OSTYPE: 'linux-gnu', HOSTTYPE: 'x86_64', HOME: '/home/test' })
   on('session.cwd', () => ({ value: '/agent-project' }))
   on('session.usage', () => ({ value: {} }))
-  on('process.run', () => ({ value: { exitCode: 0, stdout: '/agent-project\n', stderr: '' } }))
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('/agent-project'))
   const key = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 16)
+  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'git' ? '/agent-project\n' : `${key}\n`, stderr: '' } }))
   const records = Object.fromEntries([
     ...agentFiles.indexes.map(index => [`async_jobs/${index.jobId}.json`, { ...index, project_key: key }]),
     ...agentFiles.jobs.map(job => [`codex_exec_mcp/jobs/${job.jobId}.json`, { ...job, startedAt: Date.now() / 1000 - 60 }]),
@@ -99,8 +99,55 @@ test('omits a reviewer turned off by roles even with a selected reviewer', () =>
 
 test('takes the coder from coding config and omits conflicting roles', () => {
   expect(parseSelectedAgents('[roles]\ncoder = "claude"\n[coding]\ncoder_agent = "claude"').coder).toBe('claude')
-  expect(parseSelectedAgents('[roles]\ncoder = "claude"').coder).toBeUndefined()
+  expect(parseSelectedAgents('[roles]\ncoder = "claude"').coder).toBe('claude')
+  for (const agent of ['claude', 'agy', 'opencode', 'cursor']) {
+    expect(parseSelectedAgents(`[roles]\ncoder = "${agent}"`).coder).toBe(agent)
+    expect(parseSelectedAgents(`[coding]\ncoder_agent = "${agent}"`).coder).toBe(agent)
+  }
   expect(parseSelectedAgents('[roles]\ncoder = "codex"\n[coding]\ncoder_agent = "claude"').coder).toBeUndefined()
+})
+
+test('prefers project roles over the global coder configuration', async () => {
+  const key = 'a'.repeat(16)
+  const paths: string[] = []
+  const api = {
+    plugin: { root: '/plugin' },
+    env: { get: async (name: string) => ({ OS: 'Linux', OSTYPE: 'linux-gnu', HOSTTYPE: 'x86_64', HOME: '/home/project-roles' }[name]) },
+    session: { cwd: async () => '/project-roles' },
+    process: { run: async (argv: string[]) => argv[0] === 'git'
+      ? { exitCode: 0, stdout: '/project-roles\n', stderr: '' }
+      : { exitCode: 0, stdout: `${key}\n`, stderr: '' } },
+    fs: {
+      list: async (path: string) => {
+        if (path.endsWith('/projects/' + key)) return [{ name: 'roles.toml', kind: 'file', size: 35, mtimeMs: 1 }]
+        throw new Error('global config directory unavailable')
+      },
+      read: async (path: string) => {
+        paths.push(path)
+        return path.endsWith('/roles.toml') ? '[roles]\ncoder = "cursor"\n' : selectedConfig
+      },
+    },
+  }
+  expect(await readSelectedAgents(api)).toEqual({ coder: 'cursor' })
+  expect(paths).toEqual([`/home/project-roles/.claude/purser/projects/${key}/roles.toml`])
+})
+
+test('falls back to global config when the project key lookup fails', async () => {
+  const listed: string[] = []
+  const api = {
+    env: { get: async (name: string) => ({ OS: 'Linux', HOME: '/home/key-failure' }[name]) },
+    session: { cwd: async () => '/key-failure' },
+    process: { run: async () => { throw new Error('git unavailable') } },
+    fs: {
+      list: async (path: string) => {
+        listed.push(path)
+        return [{ name: 'config.toml', kind: 'file', size: selectedConfig.length, mtimeMs: 1 }]
+      },
+      read: async () => selectedConfig,
+    },
+  }
+  expect(await readSelectedAgents(api)).toEqual({ coder: 'codex', reviewer: 'agy', model: 'gemini-3.8-flash-high' })
+  expect(listed).toEqual(['/home/key-failure/.orchestrator'])
 })
 
 test('omits selections for a missing config file', async ($, on) => {
@@ -423,7 +470,7 @@ test('keeps the selected Claude name when a Codex artifact model is present', ()
 
 test('keeps the desktop pill band below the board across refreshes and optional read failures', async ($, on) => {
   const clock = mock.clock(on)
-  mock.env(on, { OS: 'Linux', HOME: '/home/pill-refresh', PURSER_STATE_DIR: '/refresh-state' })
+  mock.env(on, { OS: 'Linux', OSTYPE: 'linux-gnu', HOSTTYPE: 'x86_64', HOME: '/home/pill-refresh', PURSER_STATE_DIR: '/refresh-state' })
   const repo = '/pill-refresh'
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(repo))
   const key = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 16)
@@ -431,7 +478,7 @@ test('keeps the desktop pill band below the board across refreshes and optional 
   let phase = 'healthy'
   let release: (() => void) | undefined
   let configReads = 0
-  on('process.run', () => ({ value: { exitCode: 0, stdout: `${repo}\n`, stderr: '' } }))
+  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'git' ? `${repo}\n` : key, stderr: '' } }))
   on('session.cwd', () => ({ value: repo }))
   on('session.usage', () => phase === 'healthy' ? { value: usage } : { deny: 'temporary session usage failure' })
   on('fs.list', (_$, e) => {
@@ -470,11 +517,11 @@ test('keeps the desktop pill band below the board across refreshes and optional 
     const nodes: any[] = []
     const visit = node => { nodes.push(node); for (const child of node.children ?? []) visit(child) }
     visit(tree)
+    const band = nodes.find(node => node.props?.key === 'purser-usage-band')
     expect(nodes.find(node => node.type === 'Svg' && node.props.alt.startsWith('codex 5h'))?.props.source).toContain('height="24"')
     expect(await ui.find({ type: 'Button', key: 'purser-board-details' })).toBeDefined()
-    expect(tree?.props.flexDirection).toBe('column')
-    expect(tree?.children.at(-1)?.props).toMatchObject({ width: 40, flexDirection: 'row', flexWrap: 'wrap' })
-    expect(tree?.children.at(-1)?.children.every(node => node.props.flexShrink === 0)).toBe(true)
+    expect(band?.props).toMatchObject({ width: 40, flexDirection: 'row', flexWrap: 'wrap' })
+    expect(band?.children.every(node => node.props.flexShrink === 0)).toBe(true)
     if (phase === 'pending') {
       expect(configReads).toBe(2)
       release!()

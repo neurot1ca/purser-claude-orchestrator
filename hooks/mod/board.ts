@@ -1,5 +1,5 @@
 import { stateRoot } from './state-root.js'
-import { projectKeyFromRoot } from './project-key.js'
+import { projectKeyForCwd } from './project-key.js'
 
 type Job = Record<string, any>
 
@@ -223,7 +223,6 @@ export function renderJobBoard(files: BoardFiles, now = Date.now() / 1000, windo
   }
 }
 
-const projectKeys = new Map<string, string>()
 let latestJobs: { cwd: string; files: BoardFiles } | undefined
 
 // Usage reuses the board's project-filtered records without another disk read.
@@ -240,17 +239,8 @@ async function readBoard($, cwd: string): Promise<JobBoard | undefined> {
   ])
   const runtime = stateRoot({ purserState, claudeConfig, home })
   if (!runtime) throw new Error('home directory unavailable')
-  let key = projectKeys.get(cwd)
-  if (key === undefined) {
-    // A busy machine can take seconds to start git; the key is cached so it runs once per folder.
-    const rootResult = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd, timeoutMs: 10_000 })
-    if (rootResult.exitCode !== 0) {
-      if (/\bnot a git repository\b/i.test(rootResult.stderr)) return undefined
-      throw new Error('project root unavailable')
-    }
-    key = await projectKeyFromRoot(rootResult.stdout.trim(), os)
-    projectKeys.set(cwd, key)
-  }
+  const key = await projectKeyForCwd($, cwd)
+  if (!key) return undefined
   const claude = await readClaudeWork($, runtime, key, os === 'Windows_NT')
   let entries
   try { entries = await $.fs.list(`${runtime}/async_jobs`) }

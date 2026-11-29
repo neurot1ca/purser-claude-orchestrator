@@ -1,9 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { CLAUDE_WAKE_MARKER, claudeWakeContext, registerClaudeWake } from './quotawake.js'
+import { CLAUDE_WAKE_MARKER, cancelClaudeWake, claudeWakeContext, registerClaudeWake } from './quotawake.js'
 
 function engine(on, resetDelay: number) {
   const clock = mock.clock(on)
-  const resetAt = clock.now() + resetDelay
+  let resetAt = clock.now() + resetDelay
   const submitted: { text: string; context?: readonly string[]; origin?: { kind?: string } }[] = []
   on('session.usage', () => ({ value: {
     context: { window: 200_000 },
@@ -19,7 +19,7 @@ function engine(on, resetDelay: number) {
   on('classic.StopFailure', { error: 'rate_limit' }, async () => ({}))
   on('classic.UserPromptSubmit', { session_id: 's1' }, async () => ({}))
   on('turn.complete', async () => ({ text: 'ok' }))
-  return { clock, submitted }
+  return { clock, submitted, setResetDelay: (delay: number) => { resetAt = clock.now() + delay } }
 }
 
 test('schedules a wake after a rate-limit stop and submits the approved marker', async ($, on) => {
@@ -47,6 +47,20 @@ test('fires only once for the same reset', async ($, on) => {
   await $.classic.StopFailure({ hook_event_name: 'StopFailure', session_id: 's1', error: 'rate_limit' })
   await clock.advance(121_000)
   expect(submitted.length).toBe(1)
+})
+
+test('replaces an earlier timer when the reset changes', async ($, on) => {
+  cancelClaudeWake()
+  const { clock, submitted, setResetDelay } = engine(on, 120_000)
+  await $.classic.StopFailure({ hook_event_name: 'StopFailure', session_id: 's1', error: 'rate_limit' })
+  await clock.advance(10_000)
+  setResetDelay(60_000)
+  await $.classic.StopFailure({ hook_event_name: 'StopFailure', session_id: 's1', error: 'rate_limit' })
+  await clock.advance(121_000)
+  expect(submitted).toHaveLength(1)
+  await clock.advance(60_000)
+  expect(submitted).toHaveLength(1)
+  cancelClaudeWake()
 })
 
 test('cancels before reset when the user sends a message', async ($, on) => {

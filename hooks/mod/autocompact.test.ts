@@ -4,11 +4,12 @@ import { compactNotice, DEFAULT_THRESHOLD, needsCompactPrompt, registerAutoCompa
 const TURN = { answer: 'ok', durationMs: 10, isAborted: false, turnId: 't1', reason: 'answer' } as const
 const normalized = (path: string) => path.replace(/\\/g, '/').replace(/(^|:)[A-Za-z]:(?=\/)/g, '$1')
 
-function engine(on, tokens: number, env: Record<string, string> = {}, failures = 0, setting: string | null = '{"enabled": true}', persistWrites = false) {
+function engine(on, tokens: number, env: Record<string, string> = {}, failures = 0, setting: string | null = '{"enabled": true}', persistWrites = false, compactError = 'a turn is running') {
   resetAutoCompactForTests()
   const calls = { compacts: 0 }
   const reads: string[] = []
   const logs: string[] = []
+  const submits: string[] = []
   const files = new Map<string, string>()
   let sessionId = 'session-1'
   const clock = mock.clock(on)
@@ -24,15 +25,15 @@ function engine(on, tokens: number, env: Record<string, string> = {}, failures =
   if (persistWrites) on('fs.write', async (_$, e) => { files.set(e.path, e.text); return { value: undefined } })
   on('session.id', () => ({ value: sessionId }))
   on('turn.complete', async () => ({ text: 'ok' }))
-  on('prompt.submit', async (_$, e) => ({ text: e.text, origin: e.origin }))
+  on('prompt.submit', async (_$, e) => { submits.push(e.text); return { text: e.text, origin: e.origin } })
   on('ui.log', (_$, e) => { logs.push(e.text); return { value: undefined } })
   on('session.usage', async () => ({ value: { startedAt: 0, context: { tokens, window: 1_000_000 }, rateLimits: [] } }))
   on('session.compact', async (_$, e) => {
     calls.compacts++
-    if (calls.compacts <= failures) throw new Error('a turn is running')
+    if (calls.compacts <= failures) throw new Error(compactError)
     return { messages: [{ role: 'user', text: 'compacted', toolUses: [] }] }
   })
-  return { calls, clock, logs, reads, files, setSessionId: (id: string) => { sessionId = id } }
+  return { calls, clock, logs, reads, files, submits, setSessionId: (id: string) => { sessionId = id } }
 }
 
 test('reads the threshold override and the off switch', () => {
@@ -204,19 +205,18 @@ test('a five minute cache write keeps the default idle timer TTL', async ($, on)
   expect(calls.compacts).toBe(1)
 })
 
-test('main-turn writes without a TTL breakdown keep the long idle timer across cache reads', async ($, on) => {
+test('cache writes without a TTL breakdown keep the default idle timer across cache reads', async ($, on) => {
   const { calls, clock } = engine(on, 130_000)
   const writes: string[] = []
   on('fs.write', async (_$, e) => { writes.push(e.text); return { value: undefined } })
   await $.turn.complete({ ...TURN, usage: { model: 'test', input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 82_611, cache_creation_input_tokens: 559 } })
-  expect(writes[writes.length - 1]).toContain('idle timer armed at 130000 tokens, TTL 3600000ms')
+  expect(writes[writes.length - 1]).toContain('idle timer armed at 130000 tokens, TTL 300000ms')
   await $.prompt.submit({ text: 'next', asUser: true })
   await $.turn.complete({ ...TURN, turnId: 't-read', usage: { model: 'test', input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 83_170, cache_creation_input_tokens: 0 } })
-  expect(writes[writes.length - 1]).toContain('idle timer armed at 130000 tokens, TTL 3600000ms')
-  await clock.advance(3_299_000)
+  expect(writes[writes.length - 1]).toContain('idle timer armed at 130000 tokens, TTL 300000ms')
+  await clock.advance(269_999)
   expect(calls.compacts).toBe(0)
-  await clock.advance(1_000)
-  expect(calls.compacts).toBe(0)
+  await clock.advance(1)
   await clock.advance(1_000)
   expect(calls.compacts).toBe(1)
 })
@@ -249,6 +249,16 @@ test('infers a one hour cache TTL from cache usage after a long idle gap', async
   expect(calls.compacts).toBe(0)
   await clock.advance(1_000)
   expect(calls.compacts).toBe(1)
+})
+
+test('SDK idle compaction runs /compact without submitting a wake prompt', async ($, on) => {
+  const { calls, clock, submits } = engine(on, 130_000, {}, 1, undefined, false, 'headless SDK session')
+  on('command.run', async () => ({ value: undefined }))
+  await $.turn.complete(TURN)
+  await clock.advance(271_000)
+  await Promise.resolve()
+  expect(calls.compacts).toBe(1)
+  expect(submits).toEqual([])
 })
 
 test('the off switch disables it', async ($, on) => {

@@ -16,13 +16,31 @@ export function quotaWakeContext(taskId: string | undefined): string {
 type Wake = { pending: boolean; reset_at?: string; task_id?: string }
 
 // $ cannot cross a module import, so the helper path is resolved here.
+const binaryPaths = new Map<string, Promise<string>>()
+
 async function helper($): Promise<string> {
-  const os = await $.env.get('OS')
-  const ostype = (await $.env.get('OSTYPE')) ?? ''
-  const arch = (await $.env.get('PROCESSOR_ARCHITECTURE')) ?? (await $.env.get('HOSTTYPE')) ?? ''
-  const goos = os === 'Windows_NT' ? 'windows' : /darwin/i.test(ostype) ? 'darwin' : 'linux'
-  const goarch = /^(arm64|aarch64)$/i.test(arch) ? 'arm64' : 'amd64'
-  return `${$.plugin.root}/bin/${platformBinary(goos, goarch)}`
+  const [os, ostype, arch, hosttype] = await Promise.all([
+    $.env.get('OS'), $.env.get('OSTYPE'), $.env.get('PROCESSOR_ARCHITECTURE'), $.env.get('HOSTTYPE'),
+  ])
+  const cacheKey = `${$.plugin.root}\0${os ?? ''}\0${ostype ?? ''}\0${arch ?? ''}\0${hosttype ?? ''}`
+  let binaryPath = binaryPaths.get(cacheKey)
+  if (!binaryPath) {
+    binaryPath = (async () => {
+      let goos = os === 'Windows_NT' ? 'windows' : /darwin/i.test(ostype ?? '') ? 'darwin' : /linux/i.test(ostype ?? '') ? 'linux' : ''
+      let goarch = /^(amd64|x86_64)$/i.test(arch ?? hosttype ?? '') ? 'amd64' : /^(arm64|aarch64)$/i.test(arch ?? hosttype ?? '') ? 'arm64' : ''
+      if (!goos || !goarch) {
+        const uname = await $.process.run(['uname', '-s', '-m'], { timeoutMs: 1000 })
+        if (uname.exitCode !== 0) throw new Error('platform detection failed')
+        const [system, machine] = uname.stdout.trim().split(/\s+/)
+        goos ||= /darwin/i.test(system ?? '') ? 'darwin' : /linux/i.test(system ?? '') ? 'linux' : ''
+        goarch ||= /^(amd64|x86_64)$/i.test(machine ?? '') ? 'amd64' : /^(arm64|aarch64)$/i.test(machine ?? '') ? 'arm64' : ''
+      }
+      if (!goos || !goarch) throw new Error('unsupported platform')
+      return `${$.plugin.root}/bin/${platformBinary(goos, goarch)}`
+    })().catch(error => { binaryPaths.delete(cacheKey); throw error })
+    binaryPaths.set(cacheKey, binaryPath)
+  }
+  return binaryPath
 }
 
 export async function readWake($, cwd: string): Promise<Wake | undefined> {
@@ -109,6 +127,8 @@ async function scheduleClaudeWake($, error: string) {
     const usage = await $.session.usage()
     const resetAt = claudeRateLimitResetAt(usage, await $.clock.now())
     if (resetAt === undefined || resetAt === claudeScheduledFor) return
+    claudeTimer?.cancel()
+    claudeTimer = undefined
     claudeScheduledFor = resetAt
     const delay = Math.max(0, resetAt - (await $.clock.now()) + 60_000)
     // This timer lives only in the session process; it will not fire if the app closes.
@@ -117,6 +137,8 @@ async function scheduleClaudeWake($, error: string) {
       try { await $.prompt.submit({ text: CLAUDE_WAKE_MARKER }) }
       catch (error) {
         try { await $.ui.log(`Purser Claude usage wake failed: ${String(error)}`) } catch { /* no log surface */ }
+      } finally {
+        claudeScheduledFor = undefined
       }
     })
   } catch { /* No usage snapshot or timer: nothing to wake. */ }

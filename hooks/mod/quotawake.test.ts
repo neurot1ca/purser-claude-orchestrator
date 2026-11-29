@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { QUOTA_WAKE_MARKER, quotaWakeContext } from './quotawake.js'
+import { QUOTA_WAKE_MARKER, quotaWakeContext, readWake } from './quotawake.js'
 
 const TURN = { answer: 'ok', durationMs: 10, isAborted: false, turnId: 't1', reason: 'answer' } as const
 
@@ -55,4 +55,30 @@ test('nothing pending sets no timer', async ($, on) => {
   await $.turn.complete(TURN)
   await clock.advance(10_000_000)
   expect(submitted.length).toBe(0)
+})
+
+test('resolves and caches the helper binary for launchd and arm64 hosts', async () => {
+  for (const item of [
+    { root: '/mac', env: { OS: '', HOME: '/Users/test' }, uname: 'Darwin arm64', binary: 'purser-hook-darwin-arm64' },
+    { root: '/linux-arm', env: { OS: 'Linux', OSTYPE: 'linux-gnu', HOSTTYPE: 'aarch64' }, binary: 'purser-hook-linux-arm64' },
+    { root: 'C:/windows', env: { OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: 'AMD64' }, binary: 'purser-hook-windows-amd64.exe' },
+  ]) {
+    const calls: string[][] = []
+    const api = {
+      plugin: { root: '/plugin' },
+      env: { get: async (name: string) => item.env[name] },
+      process: { run: async (argv: string[]) => {
+        calls.push(argv)
+        return argv[0] === 'uname'
+          ? { exitCode: 0, stdout: item.uname ?? '', stderr: '' }
+          : { exitCode: 0, stdout: '{"pending":false}', stderr: '' }
+      } },
+    }
+    expect(await readWake(api, item.root)).toEqual({ pending: false })
+    expect(await readWake(api, item.root)).toEqual({ pending: false })
+    expect(calls.filter(argv => argv[0] === 'uname')).toHaveLength(item.uname ? 1 : 0)
+    expect(calls.filter(argv => argv[1] === 'quota-wake').map(argv => argv[0])).toEqual([
+      `/plugin/bin/${item.binary}`, `/plugin/bin/${item.binary}`,
+    ])
+  }
 })

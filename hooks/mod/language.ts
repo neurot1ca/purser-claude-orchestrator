@@ -1,20 +1,13 @@
-import { projectKeyFromRoot } from './project-key.js'
+import { projectKeyForCwd } from './project-key.js'
 import { stateRoot } from './state-root.js'
-
-const roots = new Map<string, string>()
 
 export function registerLanguage(on) {
   on('prompt.compose', async ($, e, next) => {
     const prior = await next(e)
     try {
       const cwd = await $.session.cwd()
-      let root = roots.get(cwd)
-      if (!root) {
-        const result = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd, timeoutMs: 1000 })
-        if (result.exitCode !== 0 || !result.stdout.trim()) return prior
-        root = result.stdout.trim()
-        roots.set(cwd, root)
-      }
+      const key = await projectKeyForCwd($, cwd)
+      if (!key) return prior
       const os = await $.env.get('OS')
       const [purserState, claudeConfig, home] = await Promise.all([
         $.env.get('PURSER_STATE_DIR'),
@@ -23,7 +16,6 @@ export function registerLanguage(on) {
       ])
       const runtime = stateRoot({ purserState, claudeConfig, home })
       if (!runtime) return prior
-      const key = await projectKeyFromRoot(root, os)
       const handoff = await $.fs.read(`${runtime}/projects/${key}/telemetry/purser-handoff.md`)
       const match = /^[ \t]*User language:[ \t]*([^\r\n]*)/im.exec(handoff)
       if (!match) return prior

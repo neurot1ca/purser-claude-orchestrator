@@ -2,9 +2,11 @@ import { expect, test } from 'claude-code/testing'
 
 test('Claude work lifecycle forwards events and preserves prior hook results', async ($, on) => {
   const forwarded: string[] = []
+  const timeouts: number[] = []
   on('env.get', (_$, e) => ({ value: e.name === 'OS' ? 'Windows_NT' : e.name === 'PROCESSOR_ARCHITECTURE' ? 'AMD64' : undefined }))
   on('process.run', (_$, e) => {
     forwarded.push(JSON.parse(e.init.stdin).hook_event_name)
+    timeouts.push(e.init.timeoutMs)
     expect(e.argv).toEqual([expect.stringContaining('purser-hook-windows-amd64.exe'), 'claude-work'])
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
@@ -20,6 +22,7 @@ test('Claude work lifecycle forwards events and preserves prior hook results', a
   expect(stop.block).toBe('prior stop')
   expect(end.additionalContext).toEqual(['prior end'])
   expect(forwarded).toEqual(['SubagentStart', 'SubagentStop', 'SessionEnd'])
+  expect(timeouts).toEqual([2000, 2000, 700])
 })
 
 test('Claude work observer failure is logged and leaves hook decisions intact', async ($, on) => {
