@@ -7,6 +7,15 @@ import (
 
 func TestMarketplacePathExpandsHome(t *testing.T) {
 	home := t.TempDir()
+	var err error
+	home, err = filepath.Abs(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err = resolvePath(home)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	root := t.TempDir()

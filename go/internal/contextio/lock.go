@@ -3,6 +3,7 @@ package contextio
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -16,12 +17,14 @@ func LockFileBlocking(path string) (func() error, error) {
 	return lockFile(path, true)
 }
 
-// TryLock acquires the lock and initializes its byte only after ownership is
-// established. Windows uses mandatory byte-range locks, so writing first can
-// fail with a lock violation while another process owns the file.
+// TryLock acquires the lock and initializes its byte only on Windows, where
+// mandatory byte-range locks require a byte to exist.
 func TryLock(f *os.File) error {
 	if err := tryLock(f); err != nil {
 		return err
+	}
+	if runtime.GOOS != "windows" {
+		return nil
 	}
 	if info, err := f.Stat(); err != nil {
 		_ = unlock(f)
