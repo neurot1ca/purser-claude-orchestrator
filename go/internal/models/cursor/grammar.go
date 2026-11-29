@@ -21,14 +21,17 @@ func ValidModel(model string) bool {
 
 // VendorFamily returns the known vendor family for a Cursor model or selector.
 func VendorFamily(model string) string {
+	model = strings.ToLower(model)
 	model = strings.TrimPrefix(model, "latest:")
 	model = strings.TrimPrefix(model, "cursor-")
 	first, _, _ := strings.Cut(model, "-")
 	switch first {
 	case "gpt", "codex":
 		return "openai"
-	case "claude":
+	case "claude", "sonnet", "opus", "haiku":
 		return "anthropic"
+	case "o1", "o3", "o4":
+		return "openai"
 	case "gemini":
 		return "google"
 	case "grok":

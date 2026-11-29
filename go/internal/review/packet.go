@@ -17,9 +17,16 @@ const diffRedactionMarker = "[[REDACTED: PRE-EXISTING OR REMOVED SENSITIVE SPAN]
 
 var forbiddenText = []*regexp.Regexp{
 	regexp.MustCompile(`(?im)^\s*(implementer narrative|hidden reasoning|claude conversation|full success logs?|whole[- ]repository state|raw agent output)\s*:`),
-	regexp.MustCompile(`-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----`),
+	regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`),
 	regexp.MustCompile(`\b(sk[-_]|ghp_|github_pat_)[A-Za-z0-9_-]{16,}\b`),
+	regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{20,}\b`),
+	regexp.MustCompile(`\bxox[abpr]-[A-Za-z0-9-]{10,}\b`),
+	regexp.MustCompile(`\bgh[opsu]_[A-Za-z0-9]{20,}\b`),
 	regexp.MustCompile(`\bAKIA[A-Z0-9]{16}\b`),
+	regexp.MustCompile(`\bASIA[A-Z0-9]{16}\b`),
+	regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{10,}\b`),
+	regexp.MustCompile(`\bnpm_[A-Za-z0-9]{10,}\b`),
+	regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{10,}\b`),
 	regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/-]{12,}`),
 	regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|client[_-]?secret|private[_-]?key|password)\s*[:=]\s*['"]?[A-Za-z0-9_./+\-=]{12,}`),
 }
@@ -230,17 +237,24 @@ func diffHeaderPath(value string) string {
 }
 
 func redactDelegatedDiff(diff string) (diffRedaction, bool) {
-	var output strings.Builder
+	var output []string
+	var lineRedactions []int
 	affected, addedAffected := map[string]bool{}, map[string]bool{}
 	count, addedCount := 0, 0
 	oldPath, currentPath := "", ""
 	inHunk := false
-	for _, rawLine := range splitLinesKeepEnds(diff) {
+	hunkStart := 0
+	oldPEM, newPEM := false, false
+	lines := splitLinesKeepEnds(diff)
+	for i, rawLine := range lines {
+		output = append(output, rawLine)
+		lineRedactions = append(lineRedactions, 0)
 		line, ending := splitLineEnding(rawLine)
 		kind, content := byte(0), line
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
 			oldPath, currentPath, inHunk = "", "", false
+			oldPEM, newPEM = false, false
 		case !inHunk && strings.HasPrefix(line, "--- "):
 			oldPath = diffHeaderPath(line[4:])
 		case !inHunk && strings.HasPrefix(line, "+++ "):
@@ -249,27 +263,76 @@ func redactDelegatedDiff(diff string) (diffRedaction, bool) {
 				currentPath = oldPath
 			}
 		case strings.HasPrefix(line, "@@ "):
+			// A PEM block can span hunks; retain each side's state until END or the next file.
 			inHunk = true
+			hunkStart = i + 1
 		case inHunk && len(line) != 0 && (line[0] == '+' || line[0] == '-' || line[0] == ' '):
 			kind, content = line[0], line[1:]
 		}
-		spans := forbiddenSpans(content)
-		if len(spans) == 0 {
-			output.WriteString(rawLine)
-			continue
-		}
-		if containsExcludedNarrative(content) || kind == 0 || currentPath == "" {
+		if containsExcludedNarrative(content) {
 			return diffRedaction{}, false
 		}
-		output.WriteByte(kind)
+		upperContent := strings.ToUpper(content)
+		beginPEM := strings.Contains(upperContent, "-----BEGIN ") && strings.Contains(upperContent, "PRIVATE KEY") && strings.HasSuffix(strings.TrimSpace(content), "-----")
+		endPEM := strings.Contains(upperContent, "-----END ") && strings.Contains(upperContent, "PRIVATE KEY") && strings.HasSuffix(strings.TrimSpace(content), "-----")
+		oldSide, newSide := kind == '-' || kind == ' ', kind == '+' || kind == ' '
+		if endPEM && ((oldSide && !oldPEM) || (newSide && !newPEM)) {
+			for j := hunkStart; j < i; j++ {
+				prior, priorEnding := splitLineEnding(lines[j])
+				if len(prior) == 0 || !((oldSide && !oldPEM && (prior[0] == '-' || prior[0] == ' ')) || (newSide && !newPEM && (prior[0] == '+' || prior[0] == ' '))) {
+					continue
+				}
+				output[j] = prior[:1] + diffRedactionMarker + priorEnding
+				count += 1 - lineRedactions[j]
+				if prior[0] == '+' {
+					addedCount += 1 - lineRedactions[j]
+					addedAffected[currentPath] = true
+				}
+				lineRedactions[j] = 1
+				affected[currentPath] = true
+			}
+		}
+		if (oldSide && oldPEM) || (newSide && newPEM) || beginPEM || endPEM {
+			if kind == 0 || currentPath == "" {
+				return diffRedaction{}, false
+			}
+			output[i] = string(kind) + diffRedactionMarker + ending
+			lineRedactions[i] = 1
+			count++
+			affected[currentPath] = true
+			if kind == '+' {
+				addedCount++
+				addedAffected[currentPath] = true
+			}
+			if beginPEM || endPEM {
+				if oldSide {
+					oldPEM = !endPEM
+				}
+				if newSide {
+					newPEM = !endPEM
+				}
+			}
+			continue
+		}
+		spans := forbiddenSpans(content)
+		if len(spans) == 0 {
+			continue
+		}
+		if kind == 0 || currentPath == "" {
+			return diffRedaction{}, false
+		}
+		var redacted strings.Builder
+		redacted.WriteByte(kind)
 		cursor := 0
 		for _, span := range spans {
-			output.WriteString(content[cursor:span.start])
-			output.WriteString(diffRedactionMarker)
+			redacted.WriteString(content[cursor:span.start])
+			redacted.WriteString(diffRedactionMarker)
 			cursor = span.end
 		}
-		output.WriteString(content[cursor:])
-		output.WriteString(ending)
+		redacted.WriteString(content[cursor:])
+		redacted.WriteString(ending)
+		output[i] = redacted.String()
+		lineRedactions[i] = len(spans)
 		count += len(spans)
 		affected[currentPath] = true
 		if kind == '+' {
@@ -277,7 +340,7 @@ func redactDelegatedDiff(diff string) (diffRedaction, bool) {
 			addedAffected[currentPath] = true
 		}
 	}
-	return diffRedaction{output.String(), count, sortedKeys(affected), addedCount, sortedKeys(addedAffected)}, true
+	return diffRedaction{strings.Join(output, ""), count, sortedKeys(affected), addedCount, sortedKeys(addedAffected)}, true
 }
 
 func splitLinesKeepEnds(value string) []string {

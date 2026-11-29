@@ -88,9 +88,19 @@ func (a reviewerAdapter) Family(model string) string {
 	case "cursor":
 		return cursor.VendorFamily(model)
 	case "opencode":
-		p, _, ok := strings.Cut(model, "/")
+		p, slug, ok := strings.Cut(model, "/")
 		if ok {
-			return vendorFamily(p)
+			family := vendorFamily(p)
+			switch family {
+			case "openai", "anthropic", "google", "qwen", "llama", "mistral", "xai", "moonshot", "zhipu":
+				return family
+			}
+			slugFamily := vendorFamily(strings.ReplaceAll(slug, ".", "-"))
+			switch slugFamily {
+			case "openai", "anthropic", "google", "qwen", "llama", "mistral", "xai", "moonshot", "zhipu":
+				return slugFamily
+			}
+			return family
 		}
 	}
 	return ""
