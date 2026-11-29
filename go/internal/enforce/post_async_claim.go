@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -28,13 +27,6 @@ func claimAsyncResult(root string, event map[string]any, repoRoot string) (*os.F
 	var lock *os.File
 	for {
 		lock, err = os.OpenFile(claimPath, os.O_CREATE|os.O_RDWR, 0600)
-		if err == nil && runtime.GOOS == "windows" {
-			if info, statErr := lock.Stat(); statErr != nil {
-				err = statErr
-			} else if info.Size() == 0 {
-				_, err = lock.WriteAt([]byte{'0'}, 0)
-			}
-		}
 		if err == nil {
 			err = contextio.TryLock(lock)
 			if err == nil {

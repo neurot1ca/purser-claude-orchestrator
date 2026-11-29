@@ -14,11 +14,44 @@ import (
 	"testing"
 	"time"
 
+	"purser-hook/internal/contextio"
 	"purser-hook/internal/lease"
 	"purser-hook/internal/ledger"
 	"purser-hook/internal/profile"
 	"purser-hook/internal/review"
 )
+
+func TestWriteAsyncJobObjectWaitsForOwnerLock(t *testing.T) {
+	root := t.TempDir()
+	jobID := "job"
+	unlock, err := contextio.LockFileBlocking(filepath.Join(root, "codex_exec_mcp", "jobs", jobID+".owner-lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- writeAsyncJobObject(root, jobID, map[string]any{"state": "SUCCEEDED"})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("job write completed while owner lock was held: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("job write did not finish after owner lock was released")
+	}
+	if _, err := os.Stat(filepath.Join(root, "codex_exec_mcp", "jobs", jobID+".json")); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestFinishAsyncSuccessKeepsStringMapFindings(t *testing.T) {
 	state, repo, event, index, pending, original, _, resolved, loaded := newAsyncSuccessCase(t, "success_delta_audit")

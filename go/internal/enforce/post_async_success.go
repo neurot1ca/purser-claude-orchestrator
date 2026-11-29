@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"purser-hook/internal/contextio"
 	"purser-hook/internal/ledger"
 	"purser-hook/internal/pluginroot"
 	"purser-hook/internal/profile"
@@ -179,7 +180,7 @@ func finishAsyncSuccess(root string, event, index, pending, original map[string]
 		}
 		if prepared["status"] == "prepared" {
 			job["snapshot"] = prepared["snapshot"]
-			if err = writeAsyncObject(filepath.Join(root, "codex_exec_mcp", "jobs", stringValue(index["jobId"])+".json"), job); err != nil {
+			if err = writeAsyncJobObject(root, stringValue(index["jobId"]), job); err != nil {
 				return nil, err
 			}
 			pending["worktree_snapshot"] = prepared["snapshot"]
@@ -214,7 +215,8 @@ func finishAsyncSuccess(root string, event, index, pending, original map[string]
 			}
 		}
 	}
-	schedulePostReview(repoRoot, pending, bundle, resolved, checks, gateConfig, 30*time.Second, true, true)
+	checkDeadline := time.Duration(numberOr(loaded["hook_checks_deadline_seconds"], 30)) * time.Second
+	schedulePostReview(repoRoot, pending, bundle, resolved, checks, gateConfig, checkDeadline, true, true)
 	delta := mapValue(bundle["delta"])
 	var reviewerResult review.BridgeOutcome
 	var reviewerErr error
@@ -262,7 +264,7 @@ func finishAsyncSuccess(root string, event, index, pending, original map[string]
 		job["reviewedSnapshot"] = job["snapshot"]
 		delete(job, "reviewRefreshPending")
 	}
-	if err = writeAsyncObject(filepath.Join(root, "codex_exec_mcp", "jobs", stringValue(index["jobId"])+".json"), job); err != nil {
+	if err = writeAsyncJobObject(root, stringValue(index["jobId"]), job); err != nil {
 		return nil, err
 	}
 	if taskID := stringValue(pending["task_id"]); taskID != "" {
@@ -479,4 +481,14 @@ func pendingPathForAsync(root string, original map[string]any) string {
 
 func writeAsyncObject(path string, value map[string]any) error {
 	return atomicAdmissionJSON(path, value)
+}
+
+func writeAsyncJobObject(root, jobID string, value map[string]any) error {
+	jobsDir := filepath.Join(root, "codex_exec_mcp", "jobs")
+	unlock, err := contextio.LockFileBlocking(filepath.Join(jobsDir, jobID+".owner-lock"))
+	if err != nil {
+		return err
+	}
+	writeErr := writeAsyncObject(filepath.Join(jobsDir, jobID+".json"), value)
+	return errors.Join(writeErr, unlock())
 }

@@ -3,13 +3,18 @@ package enforce
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"purser-hook/internal/lease"
 	"purser-hook/internal/ledger"
 )
+
+var writeAsyncRecoveryIndex = atomicWrite
 
 // recoverAsyncFinalizing reuses durable Post state after a worker died between
 // writing its review artifact and consuming the async job index. handled=false
@@ -19,6 +24,9 @@ func recoverAsyncFinalizing(root string, event, index, pending map[string]any, c
 		stored, ok := index["response"].(map[string]any)
 		if !ok || stored == nil {
 			return nil, false, nil
+		}
+		if err := finishAsyncRecovery(root, event, index, pending); err != nil {
+			return nil, false, err
 		}
 		return stored, true, nil
 	}
@@ -30,7 +38,10 @@ func recoverAsyncFinalizing(root string, event, index, pending map[string]any, c
 	}
 	key := stringValue(index["call_key"])
 	if key == "" {
-		return nil, false, errors.New("async finalizing call key is missing")
+		key, err = callKey(event)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 	artifact := filepath.Join(root, "bundle_artifacts", key+".json")
 	raw := filepath.Join(root, "raw_tool_outputs", key+".json")
@@ -45,7 +56,9 @@ func recoverAsyncFinalizing(root string, event, index, pending map[string]any, c
 	if err != nil {
 		return nil, false, err
 	}
-	if bundle["task_id"] != pending["task_id"] || bundle["raw_output_path"] != absoluteRaw {
+	rawOutputPath := stringValue(bundle["raw_output_path"])
+	if bundle["task_id"] != pending["task_id"] || (rawOutputPath != absoluteRaw &&
+		(runtime.GOOS != "windows" || !strings.EqualFold(rawOutputPath, absoluteRaw))) {
 		return nil, false, nil
 	}
 	if finding := asyncRecoveryLedgerRejection(root, index, pending, artifact, absoluteRaw); finding != nil {
@@ -66,7 +79,6 @@ func recoverAsyncFinalizing(root string, event, index, pending map[string]any, c
 		bundle["claude_review_mode"], bundle["audit_receipt"] = "FULL", nil
 	}
 	job := asyncJob(root, index)
-	keepWorktree := job != nil && stringValue(job["worktreePath"]) != "" && job["applyState"] != "applied"
 	compact, path, err := finalizePostArtifacts(root, event, bundle, cap, reportLimit)
 	if err != nil {
 		return nil, false, err
@@ -79,20 +91,49 @@ func recoverAsyncFinalizing(root string, event, index, pending map[string]any, c
 		appendPostApplyGuidance(response, stringValue(index["jobId"]))
 	}
 	recordReviewIntervalDelivery(root, event, stringValue(index["jobId"]), stringValue(pending["task_id"]), bundle)
-	delete(index, "review_refresh_required")
-	index["stage"], index["bundle_path"], index["response"] = "CONSUMED", path, response
-	encoded, err := canonicalJSON(index)
+	next := maps.Clone(index)
+	next["bundle_path"], next["response"] = path, response
+	err = finishAsyncRecovery(root, event, next, pending)
+	if next["stage"] == "CONSUMED" {
+		clear(index)
+		maps.Copy(index, next)
+	}
 	if err != nil {
 		return nil, false, err
 	}
+	return response, true, nil
+}
+
+func finishAsyncRecovery(root string, event, index, pending map[string]any) error {
 	indexPathID := stringValue(index["jobId"])
 	if indexPathID == "" {
-		indexPathID = key
+		var err error
+		indexPathID, err = callKey(event)
+		if err != nil {
+			return err
+		}
 	}
-	if err = atomicWrite(filepath.Join(root, "async_jobs", indexPathID+".json"), encoded); err != nil {
-		return nil, false, err
+	indexPath := filepath.Join(root, "async_jobs", indexPathID+".json")
+	if index["stage"] != "CONSUMED" {
+		next := maps.Clone(index)
+		delete(next, "review_refresh_required")
+		next["stage"], next["lease_released"] = "CONSUMED", false
+		encoded, err := canonicalJSON(next)
+		if err != nil {
+			return err
+		}
+		if err := writeAsyncRecoveryIndex(indexPath, encoded); err != nil {
+			return err
+		}
+		clear(index)
+		maps.Copy(index, next)
 	}
-	if !keepWorktree {
+	job := asyncJob(root, index)
+	keepWorktree := job != nil && stringValue(job["worktreePath"]) != "" && job["applyState"] != "applied"
+	if keepWorktree {
+		return nil
+	}
+	if index["lease_released"] != true {
 		owner := stringValue(pending["lease_owner"])
 		if owner != "" {
 			project := asyncPendingProjectKey(pending)
@@ -101,16 +142,26 @@ func recoverAsyncFinalizing(root string, event, index, pending map[string]any, c
 			}
 			result := lease.New(asyncProjectStateRoot(root, project)).Release(owner, float64(time.Now().UnixNano())/1e9)
 			if result.Status != ledger.OK {
-				return nil, false, fmt.Errorf("scope lease cleanup failed: %s", result.Code)
+				return fmt.Errorf("scope lease cleanup failed: %s", result.Code)
 			}
 		}
-		for _, pendingFile := range pendingCandidates(root, event) {
-			if removeErr := os.Remove(pendingFile); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-				return nil, false, fmt.Errorf("pending cleanup failed: %w", removeErr)
-			}
+		next := maps.Clone(index)
+		next["lease_released"] = true
+		encoded, err := canonicalJSON(next)
+		if err != nil {
+			return err
+		}
+		if err := writeAsyncRecoveryIndex(indexPath, encoded); err != nil {
+			return err
+		}
+		maps.Copy(index, next)
+	}
+	for _, pendingFile := range pendingCandidates(root, event) {
+		if removeErr := os.Remove(pendingFile); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return fmt.Errorf("pending cleanup failed: %w", removeErr)
 		}
 	}
-	return response, true, nil
+	return nil
 }
 
 func asyncRecoveryLedgerRejection(root string, index, pending map[string]any, artifact, raw string) map[string]any {

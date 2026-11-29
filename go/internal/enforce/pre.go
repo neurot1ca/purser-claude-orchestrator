@@ -118,8 +118,8 @@ func preApply(event map[string]any, runtimeRoot string) map[string]any {
 		return denyPre("MALFORMED_TOOL_INPUT", "tool_input must be an object")
 	}
 	jobID := stringValue(input["jobId"])
-	if jobID == "" {
-		return denyPre("INVALID_JOB_ID", "jobId is required")
+	if !asyncHash.MatchString(jobID) {
+		return denyPre("INVALID_JOB_ID", "jobId must be a 64-character lowercase hexadecimal hash")
 	}
 	stateRoot := defaultPreStateRoot(runtimeRoot)
 	_, subagent := event["agent_id"]
@@ -155,6 +155,17 @@ func preApply(event map[string]any, runtimeRoot string) map[string]any {
 	if subagent && revision != "" {
 		return denyPre("SUBAGENT_ACCEPTANCE_DENIED", "only main Claude can accept a revision")
 	}
+	if input["resolved"] == true {
+		if subagent {
+			return denyPre("SUBAGENT_ACCEPTANCE_DENIED", "only main Claude can resolve an apply conflict")
+		}
+		jobPath := filepath.Join(stateRoot, "codex_exec_mcp", "jobs", jobID+".json")
+		job, err := readAsyncObject(jobPath)
+		if err != nil || job["applyState"] != "conflict" {
+			return denyPre("INVALID_RESOLUTION", "resolved is only accepted for a job with applyState conflict")
+		}
+		return map[string]any{}
+	}
 	current, valid, _ := applyRevision(stateRoot, jobID, sessionID, true)
 	if valid {
 		return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PreToolUse",
@@ -163,9 +174,6 @@ func preApply(event map[string]any, runtimeRoot string) map[string]any {
 	if subagent {
 		return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PreToolUse",
 			"permissionDecision": "deny", "permissionDecisionReason": "main Claude has not accepted this revision"}}
-	}
-	if input["resolved"] == true {
-		return map[string]any{}
 	}
 	if sessionID == "" || revision == "" || revision != current {
 		return denyPre("REVISION_NOT_ACCEPTED", "main Claude has not accepted this revision")

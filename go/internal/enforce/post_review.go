@@ -12,6 +12,10 @@ import (
 // gate after delta assembly. It deliberately stops before reviewer selection or
 // invocation; the Go PostToolUse caller handles those steps.
 func schedulePostReview(repoRoot string, pending map[string]any, bundle map[string]any, resolved postProfile, configured []profile.Check, gateConfig map[string]any, checkDeadline time.Duration, reviewerAvailable, routeKnown bool) {
+	thresholdConfig := gateConfig
+	if reviewerGate := mapValue(gateConfig["reviewer_gate"]); reviewerGate != nil {
+		thresholdConfig = reviewerGate
+	}
 	delta, _ := bundle["delta"].(map[string]any)
 	phase := stringValue(pending["phase"])
 	maintenance := pending["maintenance_test_job"] != nil
@@ -76,8 +80,8 @@ func schedulePostReview(repoRoot string, pending map[string]any, bundle map[stri
 	if !filesOK || !linesOK {
 		files, lines = -1, -1
 	}
-	maxFiles, filesOK := pythonInt(gateConfig["small_delta_max_files"])
-	maxLines, linesOK := pythonInt(gateConfig["small_delta_max_lines"])
+	maxFiles, filesOK := pythonInt(thresholdConfig["small_delta_max_files"])
+	maxLines, linesOK := pythonInt(thresholdConfig["small_delta_max_lines"])
 	if !filesOK || !linesOK {
 		maxFiles, maxLines = -1, -1
 	}

@@ -259,13 +259,6 @@ func readCodeMapCache(directory, parser string, deadline time.Time) (result *cod
 		return nil, false, err
 	}
 	defer func() { retErr = errors.Join(retErr, lock.Close()) }()
-	if info, statErr := lock.Stat(); statErr != nil {
-		return nil, false, statErr
-	} else if info.Size() == 0 {
-		if _, err = lock.WriteAt([]byte("0"), 0); err != nil {
-			return nil, false, err
-		}
-	}
 	for {
 		if err = contextio.TryLock(lock); err == nil {
 			break

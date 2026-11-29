@@ -338,7 +338,7 @@ func finishPostReviewDelta(repoRoot, root string, event, pending, bundle map[str
 			delta := recomputePostRepairDelta(repoRoot, pending, bundle, resolved.ProtectedPaths, foreignOwners, mapValue(bundle["micro_repair"])["status"] == "SUCCEEDED")
 			bundle["delta"] = delta
 			if mapValue(bundle["micro_repair"])["status"] == "SUCCEEDED" {
-				if err := rereviewPostRepair(root, root, pending, bundle, resolved, loaded, delta, classification, started, time.Duration(numberOr(loaded["max_total_hook_budget_seconds"], 240))*time.Second); err != nil {
+				if err := rereviewPostRepair(pluginRoot(), root, pending, bundle, resolved, loaded, delta, classification, started, time.Duration(numberOr(loaded["max_total_hook_budget_seconds"], 240))*time.Second); err != nil {
 					return err
 				}
 			}
@@ -350,7 +350,7 @@ func finishPostReviewDelta(repoRoot, root string, event, pending, bundle map[str
 func postApply(event map[string]any, root string) map[string]any {
 	input := mapValue(event["tool_input"])
 	jobID := stringValue(input["jobId"])
-	if jobID == "" {
+	if !asyncHash.MatchString(jobID) {
 		return map[string]any{}
 	}
 	index, err := readAsyncObject(filepath.Join(root, "async_jobs", jobID+".json"))
@@ -496,7 +496,8 @@ func postAsyncDispatch(event map[string]any, root string) (response map[string]a
 	}
 	resolved := postProfileFromPending(pending, loaded)
 	response, err = finishAsyncSuccess(root, event, index, pending, original, stringValue(pending["repo_root"]), loaded,
-		resolved, nil, loaded, postNonReportCap(loaded), postReportLimit(loaded, pending["phase"]), 240*time.Second)
+		resolved, postConfiguredChecks(pending), loaded, postNonReportCap(loaded), postReportLimit(loaded, pending["phase"]),
+		time.Duration(numberOr(loaded["max_total_hook_budget_seconds"], 240))*time.Second)
 	if err != nil {
 		if failed, handled, failErr := finalizeAsyncFailure(root, event, index, pending); handled {
 			if failErr == nil && failed != nil {

@@ -48,13 +48,6 @@ func acquireTaskUsageLock(root, session string, timeout time.Duration) (*os.File
 	if err != nil {
 		return nil, false
 	}
-	if info, statErr := file.Stat(); statErr != nil {
-		file.Close()
-		return nil, false
-	} else if info.Size() == 0 {
-		// Python ignores a failed seed write and still tries to lock.
-		_, _ = file.WriteAt([]byte{'0'}, 0)
-	}
 	deadline := time.Now().Add(timeout)
 	for {
 		if err = contextio.TryLock(file); err == nil {

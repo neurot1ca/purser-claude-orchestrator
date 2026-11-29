@@ -88,14 +88,8 @@ func refreshCodeMapNativeWithLimit(repo, stateRoot string, budget, maxBudget tim
 		return fail()
 	}
 	defer func() { _ = lock.Close() }()
-	info, statErr := lock.Stat()
-	if statErr != nil {
+	if _, statErr := lock.Stat(); statErr != nil {
 		return fail()
-	}
-	if info.Size() == 0 {
-		if _, err = lock.WriteAt([]byte("0"), 0); err != nil {
-			return fail()
-		}
 	}
 	for contextio.TryLock(lock) != nil {
 		if !time.Now().Before(deadline) {
@@ -178,7 +172,16 @@ func refreshCodeMapNativeWithLimit(repo, stateRoot string, budget, maxBudget tim
 				markDeadline(i)
 				break
 			}
-			symbols, parseErr := extract(source)
+			var symbols []codeMapSymbol
+			var parseErr error
+			func() {
+				defer func() {
+					if recover() != nil {
+						parseErr = errors.New("symbol extractor panicked")
+					}
+				}()
+				symbols, parseErr = extract(source)
+			}()
 			if parseErr == nil {
 				entry.Coverage = "native"
 				for _, symbol := range symbols {

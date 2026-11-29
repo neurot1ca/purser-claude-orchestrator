@@ -673,15 +673,6 @@ func lockCandidateInventory(root string) (string, func(), error) {
 	if err != nil {
 		return "", func() {}, err
 	}
-	if info, err := lock.Stat(); err != nil {
-		_ = lock.Close()
-		return "", func() {}, err
-	} else if info.Size() == 0 {
-		if _, err = lock.WriteAt([]byte("\x00"), 0); err != nil {
-			_ = lock.Close()
-			return "", func() {}, err
-		}
-	}
 	deadline := time.Now().Add(2 * time.Second)
 	for contextio.TryLock(lock) != nil {
 		if time.Now().After(deadline) {

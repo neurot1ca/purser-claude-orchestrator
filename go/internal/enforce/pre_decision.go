@@ -327,6 +327,9 @@ func preDecision(event map[string]any, runtimeRoot string, bypassMetadata map[st
 	}
 	if !reply && !research && stringValue(config["coder_agent"]) == "codex" {
 		fallback := mapValue(config["fallback"])
+		if root == nil {
+			fallback = nil
+		}
 		var launchFailure map[string]any
 		if root != nil {
 			launchFailure = contextio.LastLaunchFailure(defaultPreStateRoot(runtimeRoot), projectKey(root))
