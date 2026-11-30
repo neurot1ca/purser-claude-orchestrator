@@ -3,6 +3,10 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.261 — 2026-11-30
+- **Fixed:** Codex reply jobs now run in their own worktree with the job's sandbox, so a follow-up can no longer write into the main checkout.
+- **Fixed:** codex_wait now tells Claude how to collect a job started by another session, and worktree bundles label their tree baseline as baseline_tree.
+
 ## 0.1.260 — 2026-11-30
 - **Fixed:** The codex_wait permission allow now reaches Claude Code, so waiting no longer asks for approval or fails in headless runs.
 

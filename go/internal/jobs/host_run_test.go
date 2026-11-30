@@ -1573,6 +1573,7 @@ func TestResearchReplyReusesPriorScratchWithRecordedRepository(t *testing.T) {
 	writeHostTestJSON(t, filepath.Join(dir, hostTestID+".launch"), map[string]any{
 		"name": "codex-reply", "agent": "codex", "args": map[string]any{
 			"prompt": "continue", "threadId": "research-thread", "cwd": priorScratch, "worktree": true,
+			"sandbox": "workspace-write",
 		},
 	})
 	t.Setenv("PURSER_HOST_FAKE_WORKER", "1")
@@ -1584,6 +1585,9 @@ func TestResearchReplyReusesPriorScratchWithRecordedRepository(t *testing.T) {
 	options := HostOptions{StateRoot: stateRoot, WorkerCommand: func(args LaunchArgs) ([]string, error) {
 		if filepath.Clean(args.Cwd) != filepath.Clean(priorScratch) {
 			t.Errorf("research reply cwd = %q, want prior scratch %q", args.Cwd, priorScratch)
+		}
+		if args.Sandbox != "read-only" {
+			t.Errorf("research reply sandbox = %q, want read-only", args.Sandbox)
 		}
 		if pathsOverlap(repo, args.Cwd) {
 			t.Errorf("research reply cwd overlaps repository: %q", args.Cwd)

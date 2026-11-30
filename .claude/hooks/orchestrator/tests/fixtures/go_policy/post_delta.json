@@ -349,7 +349,8 @@
         "changed_path_count": 1,
         "delta_lines": 2,
         "delta_files": 1,
-        "findings": []
+        "findings": [],
+        "baseline_tree": "c381cebc0e3a9af1339525f3d368684d17788130"
       }
     },
     {

@@ -388,6 +388,10 @@ func BuildCodexCommand(args LaunchArgs) ([]string, error) {
 	}
 	command := append([]string{}, prefix...)
 	command = append(command, "exec")
+	// Codex exec accepts these options before the resume subcommand.
+	if args.Name == "codex-reply" && args.Sandbox != "" {
+		command = append(command, "-s", args.Sandbox, "-C", args.Cwd)
+	}
 	if args.Name == "codex-reply" {
 		command = append(command, "resume")
 	}

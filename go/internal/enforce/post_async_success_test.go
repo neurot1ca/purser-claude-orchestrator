@@ -804,8 +804,8 @@ func TestAsyncWorktreeDeltaContainsOnlyWorkerPathsAfterMainCommit(t *testing.T) 
 		t.Fatalf("review delta includes main commit paths: %#v", bundle["changed_paths"])
 	}
 	stored, err := readAsyncObject(filepath.Join(state, "codex_exec_mcp", "jobs", stringValue(index["jobId"])+".json"))
-	if err != nil || stored["snapshot"] == snapshot || stored["snapshot"] != bundle["baseline_head"] {
-		t.Fatalf("review did not use the prepared replay snapshot: job=%v bundle=%v original=%s err=%v", stored["snapshot"], bundle["baseline_head"], snapshot, err)
+	if err != nil || stored["snapshot"] == snapshot || stored["snapshot"] != bundle["baseline_tree"] {
+		t.Fatalf("review did not use the prepared replay snapshot: job=%v bundle=%v original=%s err=%v", stored["snapshot"], bundle["baseline_tree"], snapshot, err)
 	}
 	snapshot = stringValue(stored["snapshot"])
 	if got, err := os.ReadFile(filepath.Join(worktree, "checkpoint-after-start.md")); err != nil || strings.ReplaceAll(string(got), "\r\n", "\n") != "main uncommitted\n" {

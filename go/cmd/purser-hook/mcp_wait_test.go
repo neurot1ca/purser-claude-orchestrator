@@ -51,7 +51,7 @@ func TestMCPCodexWait(t *testing.T) {
 		{name: "bounded", state: "RUNNING", owner: owner.String(), want: "purser-wait " + id + " STILL_WAITING"},
 		{name: "validation after adoption", state: "SUCCEEDED", kind: "validation", owner: "1:1",
 			want: `purser-validation {"failing_tests":["TestExample"],"reason":"failed","status":"fail"}`},
-		{name: "wrong owner", state: "SUCCEEDED", owner: "1:1", want: "SESSION_OWNER_MISMATCH", isError: true},
+		{name: "wrong owner", state: "SUCCEEDED", owner: "1:1", want: "SESSION_OWNER_MISMATCH: this job was started by another Claude session; call codex_result with adopt=true after the user agrees.", isError: true},
 		{name: "validation wrong owner", state: "SUCCEEDED", kind: "validation", owner: owner.String(),
 			want: "purser-validation SESSION_OWNER_MISMATCH", isError: true},
 		{name: "legacy validation", state: "SUCCEEDED", kind: "validation", owner: owner.String(),

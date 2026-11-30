@@ -1180,6 +1180,9 @@ func configureCodexGoCache(args *LaunchArgs, childEnv *[]string, stateRoot, jobT
 	// Enable research writes only after all writable paths pass the overlap checks.
 	if research {
 		args.Sandbox = "read-only"
+		if args.Name == "codex-reply" {
+			return nil
+		}
 	}
 	config := map[string]any{}
 	switch existing := args.Config.(type) {

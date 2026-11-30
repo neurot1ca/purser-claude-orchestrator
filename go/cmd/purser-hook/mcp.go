@@ -612,6 +612,9 @@ func waitMCP(ctx context.Context, root string, args map[string]any, remote *remo
 		}
 		if !index.Get("jobId", &recordedID) || recordedID != id ||
 			!index.Get(field, &recordedOwner) || recordedOwner == "" || recordedOwner != ownerToken {
+			if remote == nil && kind == "job" {
+				return legacyError(nil, "SESSION_OWNER_MISMATCH: this job was started by another Claude session; call codex_result with adopt=true after the user agrees.")
+			}
 			return legacyError(nil, "SESSION_OWNER_MISMATCH")
 		}
 	}

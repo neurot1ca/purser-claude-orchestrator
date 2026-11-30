@@ -66,7 +66,11 @@ func TestBuildCodexCommandNewAndResume(t *testing.T) {
 	dev, base, approval := "dev", "base", "never"
 	baseArgs := LaunchArgs{
 		BinaryOverride: `"codex"`, Name: "codex", Cwd: `C:\work`, Model: "gpt-test",
-		Config: OrderedObject{{Key: "model_reasoning_effort", Value: "high"}}, Sandbox: "workspace-write",
+		Config: OrderedObject{
+			{Key: "model_reasoning_effort", Value: "high"},
+			{Key: "sandbox_workspace_write", Value: OrderedObject{{Key: "writable_roots", Value: []any{`C:\Go cache`}}}},
+		},
+		Sandbox:    "workspace-write",
 		OutputPath: `C:\temp\last.txt`, DeveloperInstructions: &dev, BaseInstructions: &base,
 		ApprovalPolicy: &approval, Images: []string{`C:\temp\image.png`},
 	}
@@ -75,7 +79,8 @@ func TestBuildCodexCommandNewAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"codex", "exec", "--json", "--skip-git-repo-check", "-m", "gpt-test",
-		"-c", `model_reasoning_effort="high"`, "-c", `developer_instructions="dev"`,
+		"-c", `model_reasoning_effort="high"`, "-c", `sandbox_workspace_write.writable_roots=["C:\\Go cache"]`,
+		"-c", `developer_instructions="dev"`,
 		"-c", `base_instructions="base"`, "-c", `approval_policy="never"`,
 		"-s", "workspace-write", "-C", `C:\work`, "--image", `C:\temp\image.png`,
 		"-o", `C:\temp\last.txt`, "-"}
@@ -83,13 +88,15 @@ func TestBuildCodexCommandNewAndResume(t *testing.T) {
 		t.Fatalf("got %#v, want %#v", got, want)
 	}
 
-	baseArgs.Name, baseArgs.ThreadID, baseArgs.Sandbox = "codex-reply", "thread-1", ""
+	baseArgs.Name, baseArgs.ThreadID, baseArgs.Cwd = "codex-reply", "thread-1", `C:\reply worktree`
 	got, err = BuildCodexCommand(baseArgs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = []string{"codex", "exec", "resume", "--json", "--skip-git-repo-check", "-m", "gpt-test",
-		"-c", `model_reasoning_effort="high"`, "-c", `developer_instructions="dev"`,
+	want = []string{"codex", "exec", "-s", "workspace-write", "-C", `C:\reply worktree`,
+		"resume", "--json", "--skip-git-repo-check", "-m", "gpt-test",
+		"-c", `model_reasoning_effort="high"`, "-c", `sandbox_workspace_write.writable_roots=["C:\\Go cache"]`,
+		"-c", `developer_instructions="dev"`,
 		"-c", `base_instructions="base"`, "-c", `approval_policy="never"`,
 		"--image", `C:\temp\image.png`, "-o", `C:\temp\last.txt`, "thread-1", "-"}
 	if !reflect.DeepEqual(got, want) {
@@ -119,6 +126,16 @@ func TestBuildCodexResearchDisablesExternalIntegrations(t *testing.T) {
 		if !containsPair(research, "-c", value) {
 			t.Errorf("read-only launch is missing -c %s: %#v", value, research)
 		}
+	}
+
+	args.Name, args.ThreadID = "codex-reply", "plan-thread"
+	reply, err := BuildCodexCommand(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPrefix := []string{"codex", "exec", "-s", "read-only", "-C", args.Cwd, "resume"}
+	if len(reply) < len(wantPrefix) || !reflect.DeepEqual(reply[:len(wantPrefix)], wantPrefix) {
+		t.Fatalf("read-only reply argv = %#v, want prefix %#v", reply, wantPrefix)
 	}
 
 	args.Sandbox = "workspace-write"

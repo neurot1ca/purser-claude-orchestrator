@@ -102,6 +102,15 @@ func TestAssemblePostDeltaPythonFixture(t *testing.T) {
 			if assembleErr != nil {
 				t.Fatal(assembleErr)
 			}
+			if name == "worktree_job_delta" {
+				if got["baseline_tree"] != test.Snapshot || got["baseline_head"] != nil {
+					t.Errorf("worktree baseline bundle fields = baseline_tree:%v baseline_head:%v", got["baseline_tree"], got["baseline_head"])
+				}
+				delta, _ := got["delta"].(map[string]any)
+				if delta["baseline_head"] != test.Snapshot {
+					t.Errorf("internal delta baseline_head = %v, want snapshot %s", delta["baseline_head"], test.Snapshot)
+				}
+			}
 			for field, want := range test.Expected {
 				gotJSON, _ := json.Marshal(got[field])
 				wantJSON, _ := json.Marshal(want)
