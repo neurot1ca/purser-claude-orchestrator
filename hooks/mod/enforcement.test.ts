@@ -32,7 +32,7 @@ test('read-only wait forwards the Go allow decision without a handoff', options,
   on('ui.toast', (_$, e) => { toasts.push(e.text); return { value: undefined } })
   on('tool.call', () => ({ result: 'waited' }))
   await $.tool.call({ tool: 'mcp__plugin_purser_codex-main__codex_wait', jobId: 'job' })
-  expect(toasts).toContain(`p66-result:${JSON.stringify({ hookSpecificOutput: specific })}`)
+  expect(toasts).toContain(`p66-result:${JSON.stringify({ allow: true })}`)
 })
 
 for (const failure of ['malformed stdout', 'missing output', 'nonzero exit', 'process failure']) {

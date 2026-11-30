@@ -189,7 +189,7 @@ export function register(on: On) {
         if (result.exitCode !== 0) return next(e)
         const specific = JSON.parse(result.stdout)?.hookSpecificOutput
         if (!specific || specific.hookEventName !== 'PreToolUse' || specific.permissionDecision !== 'allow') return next(e)
-        return { hookSpecificOutput: specific }
+        return { allow: true }
       } catch {
         return next(e)
       }
