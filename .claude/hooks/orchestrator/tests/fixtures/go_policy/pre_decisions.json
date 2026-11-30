@@ -99,6 +99,8 @@
         "hookSpecificOutput": {
           "hookEventName": "PreToolUse",
           "updatedInput": {
+            "sandbox": "workspace-write",
+            "approval-policy": "never",
             "cwd": "__TMP_ROOT__/repo",
             "prompt": "Please run no full suite; run focused tests.\nWorker validation: End your final report with exactly one `VALIDATION:` JSON line. Use only these keys: `artifacts`, `commands`, `exit_codes`, `source`, `status`, `summary`. Set `source` to `WORKER_REPORTED`; set `status` to `PASS`, `FAIL`, or `UNKNOWN`; list the commands actually run in `commands` and matching integer `exit_codes`. List only final validation runs in `commands`; put any deliberate red check in the report prose, never in the `VALIDATION:` line. Do not emit another validation line. Run focused tests for what you changed; do not run the full test suite unless the task asks for it. Make the smallest change that meets the criteria; add no speculative helpers, abstractions, flags, or refactors. If an unrelated test hangs or runs far too long, stop it, report it as skipped, and continue.\nCODE_MAP=__TMP_ROOT__/state/projects/__PROJECT_KEY__/code-map/map.txt STATUS=FRESH",
             "model": "gpt-6-luna",
@@ -160,6 +162,8 @@
         "hookSpecificOutput": {
           "hookEventName": "PreToolUse",
           "updatedInput": {
+            "sandbox": "workspace-write",
+            "approval-policy": "never",
             "cwd": "__TMP_ROOT__/repo",
             "prompt": "Change the file carefully.\nWorker validation: End your final report with exactly one `VALIDATION:` JSON line. Use only these keys: `artifacts`, `commands`, `exit_codes`, `source`, `status`, `summary`. Set `source` to `WORKER_REPORTED`; set `status` to `PASS`, `FAIL`, or `UNKNOWN`; list the commands actually run in `commands` and matching integer `exit_codes`. List only final validation runs in `commands`; put any deliberate red check in the report prose, never in the `VALIDATION:` line. Do not emit another validation line. Run focused tests for what you changed; do not run the full test suite unless the task asks for it. Make the smallest change that meets the criteria; add no speculative helpers, abstractions, flags, or refactors. If an unrelated test hangs or runs far too long, stop it, report it as skipped, and continue.\nCODE_MAP=__TMP_ROOT__/state/projects/__PROJECT_KEY__/code-map/map.txt STATUS=FRESH",
             "model": "gpt-6-luna",
@@ -186,6 +190,8 @@
         "hookSpecificOutput": {
           "hookEventName": "PreToolUse",
           "updatedInput": {
+            "sandbox": "workspace-write",
+            "approval-policy": "never",
             "cwd": "__TMP_ROOT__/repo",
             "prompt": "Rename a local variable.\nWorker validation: End your final report with exactly one `VALIDATION:` JSON line. Use only these keys: `artifacts`, `commands`, `exit_codes`, `source`, `status`, `summary`. Set `source` to `WORKER_REPORTED`; set `status` to `PASS`, `FAIL`, or `UNKNOWN`; list the commands actually run in `commands` and matching integer `exit_codes`. List only final validation runs in `commands`; put any deliberate red check in the report prose, never in the `VALIDATION:` line. Do not emit another validation line. Run focused tests for what you changed; do not run the full test suite unless the task asks for it. Make the smallest change that meets the criteria; add no speculative helpers, abstractions, flags, or refactors. If an unrelated test hangs or runs far too long, stop it, report it as skipped, and continue.\nCODE_MAP=__TMP_ROOT__/state/projects/__PROJECT_KEY__/code-map/map.txt STATUS=FRESH",
             "model": "gpt-6-luna",
@@ -216,6 +222,8 @@
         "hookSpecificOutput": {
           "hookEventName": "PreToolUse",
           "updatedInput": {
+            "sandbox": "workspace-write",
+            "approval-policy": "never",
             "cwd": "__TMP_ROOT__/repo",
             "model": "gpt-6-test-override",
             "config": {
@@ -267,6 +275,8 @@
         "hookSpecificOutput": {
           "hookEventName": "PreToolUse",
           "updatedInput": {
+            "sandbox": "workspace-write",
+            "approval-policy": "never",
             "cwd": "__TMP_ROOT__/repo",
             "prompt": "Read the code.\nWorker validation: End your final report with exactly one `VALIDATION:` JSON line. Use only these keys: `artifacts`, `commands`, `exit_codes`, `source`, `status`, `summary`. Set `source` to `WORKER_REPORTED`; set `status` to `PASS`, `FAIL`, or `UNKNOWN`; list the commands actually run in `commands` and matching integer `exit_codes`. List only final validation runs in `commands`; put any deliberate red check in the report prose, never in the `VALIDATION:` line. Do not emit another validation line. Run focused tests for what you changed; do not run the full test suite unless the task asks for it. Make the smallest change that meets the criteria; add no speculative helpers, abstractions, flags, or refactors. If an unrelated test hangs or runs far too long, stop it, report it as skipped, and continue.\nCODE_MAP=__TMP_ROOT__/state/projects/__PROJECT_KEY__/code-map/map.txt STATUS=FRESH",
             "model": "gpt-6-luna",

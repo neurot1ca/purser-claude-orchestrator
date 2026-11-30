@@ -39,6 +39,8 @@
         "async_mode": "new",
         "async_ready": true,
         "async_updated_input": {
+          "sandbox": "workspace-write",
+          "approval-policy": "never",
           "call": "196df642-49c6-52e3-af7b-affe1932b1a4",
           "config": {
             "model_reasoning_effort": "high",
@@ -172,6 +174,8 @@
       "response": {
         "systemMessage": "Purser: route=subtle -> gpt-6-luna / high",
         "updatedInput": {
+          "sandbox": "workspace-write",
+          "approval-policy": "never",
           "call": "196df642-49c6-52e3-af7b-affe1932b1a4",
           "config": {
             "model_reasoning_effort": "high",
@@ -272,6 +276,8 @@
         "async_mode": "new",
         "async_ready": true,
         "async_updated_input": {
+          "sandbox": "workspace-write",
+          "approval-policy": "never",
           "call": "8579cdcf-022f-599b-9001-6df6f96817ab",
           "config": {
             "model_reasoning_effort": "high",
@@ -395,6 +401,8 @@
       "response": {
         "systemMessage": "Purser: route=subtle -> gpt-6-luna / high",
         "updatedInput": {
+          "sandbox": "workspace-write",
+          "approval-policy": "never",
           "call": "8579cdcf-022f-599b-9001-6df6f96817ab",
           "config": {
             "model_reasoning_effort": "high",

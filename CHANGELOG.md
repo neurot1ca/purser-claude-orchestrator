@@ -3,6 +3,9 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.258 — 2026-11-30
+- **Fixed:** Codex implementation jobs get a writable workspace sandbox when none is given, so they no longer fail read-only on a fresh Linux or macOS Codex setup.
+
 ## 0.1.257 — 2026-11-29
 - **Fixed:** a same-thread send-back that names a lower route reuses the thread's route instead of being refused, and an escalation refusal says how to fix it in one step.
 

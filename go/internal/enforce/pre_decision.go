@@ -504,7 +504,9 @@ func preDecision(event map[string]any, runtimeRoot string, bypassMetadata map[st
 		if outputLimit := config["tool_output_token_limit"]; selection.Agent == "codex" && outputLimit != nil {
 			updatedConfig["tool_output_token_limit"] = outputLimit
 		}
-		if sandbox, approval, restricted := dispatchSandbox(pointerValue(parsed.Phase), pointerValue(parsed.Route), selection.Agent); restricted {
+		sandboxValue, explicitSandbox := input["sandbox"]
+		explicitSandbox = explicitSandbox && sandboxValue != nil
+		if sandbox, approval, restricted := dispatchSandbox(pointerValue(parsed.Phase), pointerValue(parsed.Route), selection.Agent, explicitSandbox); restricted {
 			updated["sandbox"], updated["approval-policy"] = sandbox, approval
 		}
 		updated["config"] = updatedConfig
@@ -609,7 +611,7 @@ func preDecision(event map[string]any, runtimeRoot string, bypassMetadata map[st
 	return result, err
 }
 
-func dispatchSandbox(phase, route, agent string) (sandbox, approval string, restricted bool) {
+func dispatchSandbox(phase, route, agent string, explicitSandbox bool) (sandbox, approval string, restricted bool) {
 	if phase == "plan" && (agent == "codex" || agent == "claude") {
 		return "read-only", "never", true
 	}
@@ -618,6 +620,12 @@ func dispatchSandbox(phase, route, agent string) (sandbox, approval string, rest
 	}
 	if route == "research" {
 		return "read-only", "never", true
+	}
+	if agent == "codex" && phase == "implementation" {
+		if explicitSandbox {
+			return "", "", false
+		}
+		return "workspace-write", "never", true
 	}
 	return "", "", false
 }

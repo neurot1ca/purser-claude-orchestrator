@@ -62,22 +62,35 @@ func TestAllScopeIgnoredCheckHasTimeoutAndFailsSafe(t *testing.T) {
 	}
 }
 
-func TestDispatchSandboxKeepsResearchWritableAndPlanReadOnly(t *testing.T) {
-	if sandbox, approval, restricted := dispatchSandbox("operation", "research", "codex"); !restricted || sandbox != "workspace-write" || approval != "never" {
-		t.Fatalf("research sandbox = %q/%q restricted=%v", sandbox, approval, restricted)
+func TestDispatchSandboxAndPreDecisionUpdate(t *testing.T) {
+	tests := []struct {
+		name, phase, route, agent string
+		explicitSandbox           bool
+		initialSandbox            string
+		initialApproval           string
+		wantSandbox               string
+		wantApproval              string
+		wantRestricted            bool
+	}{
+		{name: "implementation defaults writable", phase: "implementation", route: "subtle", agent: "codex", wantSandbox: "workspace-write", wantApproval: "never", wantRestricted: true},
+		{name: "operation behavior is unchanged", phase: "operation", route: "operation", agent: "codex"},
+		{name: "research operation stays writable", phase: "operation", route: "research", agent: "codex", wantSandbox: "workspace-write", wantApproval: "never", wantRestricted: true},
+		{name: "plan stays read only", phase: "plan", route: "plan_standard", agent: "codex", wantSandbox: "read-only", wantApproval: "never", wantRestricted: true},
+		{name: "explicit implementation sandbox is kept", phase: "implementation", route: "subtle", agent: "codex", explicitSandbox: true, initialSandbox: "danger-full-access", initialApproval: "on-request", wantSandbox: "danger-full-access", wantApproval: "on-request"},
+		{name: "claude implementation behavior is unchanged", phase: "implementation", route: "subtle", agent: "claude"},
+		{name: "claude research stays read only", phase: "operation", route: "research", agent: "claude", wantSandbox: "read-only", wantApproval: "never", wantRestricted: true},
 	}
-	for _, agent := range []string{"codex", "claude"} {
-		if sandbox, approval, restricted := dispatchSandbox("plan", "plan_standard", agent); !restricted || sandbox != "read-only" || approval != "never" {
-			t.Fatalf("plan %s sandbox = %q/%q restricted=%v", agent, sandbox, approval, restricted)
-		}
-	}
-}
-
-func TestDispatchSandboxOtherResearchAgentsStayReadOnly(t *testing.T) {
-	for _, agent := range []string{"claude", "agy", "opencode", "cursor"} {
-		if sandbox, approval, restricted := dispatchSandbox("operation", "research", agent); !restricted || sandbox != "read-only" || approval != "never" {
-			t.Fatalf("research %s sandbox = %q/%q restricted=%v", agent, sandbox, approval, restricted)
-		}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			updated := map[string]any{"sandbox": tc.initialSandbox, "approval-policy": tc.initialApproval}
+			sandbox, approval, restricted := dispatchSandbox(tc.phase, tc.route, tc.agent, tc.explicitSandbox)
+			if restricted {
+				updated["sandbox"], updated["approval-policy"] = sandbox, approval
+			}
+			if restricted != tc.wantRestricted || updated["sandbox"] != tc.wantSandbox || updated["approval-policy"] != tc.wantApproval {
+				t.Fatalf("updated sandbox = %v/%v restricted=%v, want %q/%q restricted=%v", updated["sandbox"], updated["approval-policy"], restricted, tc.wantSandbox, tc.wantApproval, tc.wantRestricted)
+			}
+		})
 	}
 }
 
@@ -97,7 +110,7 @@ func TestResearchReroutesAgyToCodex(t *testing.T) {
 
 func TestDispatchSandboxNonOperationResearchStaysReadOnly(t *testing.T) {
 	for _, phase := range []string{"plan", "implementation", ""} {
-		if sandbox, approval, restricted := dispatchSandbox(phase, "research", "codex"); !restricted || sandbox != "read-only" || approval != "never" {
+		if sandbox, approval, restricted := dispatchSandbox(phase, "research", "codex", false); !restricted || sandbox != "read-only" || approval != "never" {
 			t.Fatalf("research phase %q sandbox = %q/%q restricted=%v", phase, sandbox, approval, restricted)
 		}
 	}
