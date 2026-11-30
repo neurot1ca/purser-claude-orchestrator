@@ -3,6 +3,6 @@
   "description": "The Purser plugin marketplace.",
   "owner": {"name": "Purser"},
   "plugins": [
-    {"name":"purser","source":{"source":"archive","url":"https://github.com/neurot1ca/purser-claude-orchestrator/releases/download/v0.1.261/purser-0.1.261.zip","sha256":"c4a7278823802e14a2305341b86a4ccd312dd6bf8db9cd3b823756c513970f94"}}
+    {"name":"purser","source":{"source":"archive","url":"https://github.com/neurot1ca/purser-claude-orchestrator/releases/download/v0.1.262/purser-0.1.262.zip","sha256":"c7e41135a7ae400a2a3cf0f127ed0fa3c494250f5c911d83589326f5b156dad6"}}
   ]
 }

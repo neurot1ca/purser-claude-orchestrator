@@ -2,6 +2,7 @@
 
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
+
 ## 0.1.262 — 2026-11-30
 - **Fixed:** The dispatcher returns the running job with a restart note when codex_wait is unavailable, instead of an unknown state.
 
