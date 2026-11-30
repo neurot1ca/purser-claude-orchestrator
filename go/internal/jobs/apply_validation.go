@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,6 +94,7 @@ type applyValidation struct {
 	StartedAt      string         `json:"started_at,omitempty"`
 	FinishedAt     string         `json:"finished_at,omitempty"`
 	JobID          string         `json:"job_id"`
+	SessionOwner   string         `json:"session_owner,omitempty"`
 	Repository     string         `json:"repository"`
 	Revision       string         `json:"revision"`
 	Snapshot       string         `json:"snapshot"`
@@ -138,15 +138,7 @@ func enqueueAppliedValidation(stateRoot string, job map[string]any, value map[st
 	result := map[string]any{"status": "launch_error", "reason": "validation could not be enqueued"}
 	defer func() {
 		value["validation"] = result
-		if status, ok := result["status"].(string); ok && (status == "pending" || status == "running" || status == "unconfirmed") {
-			command := waiter.ValidationCommand(stateRoot, validationRepositoryKey(repo), id)
-			value["waiter"] = command
-			instruction := "Run the waiter command in the background"
-			if runtime.GOOS == "windows" {
-				instruction += " (use the PowerShell tool on Windows)"
-			}
-			value["next"] = instruction + "; if it prints STILL_WAITING, run it again, otherwise use its final line to report host validation."
-		}
+		addValidationWaiter(value, result, id)
 		if result["status"] == "launch_error" {
 			if _, err := readApplyValidation(validationRecordPath(stateRoot, validationRepositoryKey(repo), id)); err != nil {
 				persistApplyValidationSummary(stateRoot, id, result)
@@ -194,7 +186,8 @@ func enqueueAppliedValidation(stateRoot string, job map[string]any, value map[st
 		return
 	}
 	record := applyValidation{JobID: id, TaskID: stringValue(job["taskId"]), Route: stringValue(job["route"]), Model: stringValue(job["model"]), Repository: repo, Revision: revision, Snapshot: snapshot, Paths: paths, Maintenance: job["maintenance_test_job"] == true,
-		Status: "pending", Counts: map[string]int{}, FailedTests: []string{}, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+		SessionOwner: os.Getenv("PURSER_SESSION_OWNER"),
+		Status:       "pending", Counts: map[string]int{}, FailedTests: []string{}, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	if err = writeApplyValidation(path, record); err != nil {
 		result["reason"] = err.Error()
 		return
@@ -232,6 +225,33 @@ func enqueueAppliedValidation(stateRoot string, job map[string]any, value map[st
 // terminal or the bounded wait expires. Read errors are retried because records
 // are atomically replaced and Windows can briefly deny reads during replacement.
 func WaitApplyValidation(stateRoot, key, id string) WaitResult {
+	return waitApplyValidation(context.Background(), stateRoot, key, id, "")
+}
+
+// ObserveApplyValidation locates the receipt through the job's durable repository.
+func ObserveApplyValidation(ctx context.Context, stateRoot, id, owner string, maxSeconds int64) WaitResult {
+	if len(id) != 64 || !validJobID(id) {
+		return WaitResult{Lines: []string{"purser-validation INVALID_ARGUMENT"}, ExitCode: 2}
+	}
+	var repository string
+	job := readJobWithRetry(ctx, filepath.Join(stateRoot, "codex_exec_mcp", "jobs"), id)
+	if job == nil || !job.Get("repoRoot", &repository) || repository == "" {
+		return WaitResult{Lines: []string{"purser-validation UNKNOWN_JOB"}, ExitCode: 2}
+	}
+	return waitApplyValidation(ctx, stateRoot, validationRepositoryKey(repository), id, owner, maxSeconds)
+}
+
+func addValidationWaiter(value, validation map[string]any, id string) bool {
+	switch validation["status"] {
+	case "pending", "running", "unconfirmed":
+		value["waiter"] = waiter.MCPCall(id, "validation")
+		value["next"] = "Call the tool in waiter. Repeat on STILL_WAITING. Use its terminal result to report host validation."
+		return true
+	}
+	return false
+}
+
+func waitApplyValidation(ctx context.Context, stateRoot, key, id, owner string, maxSeconds ...int64) WaitResult {
 	if !validJobID(id) || len(id) != 64 || len(key) != 64 {
 		return WaitResult{Lines: []string{"purser-validation INVALID_ARGUMENT"}, ExitCode: 2}
 	}
@@ -239,23 +259,28 @@ func WaitApplyValidation(stateRoot, key, id string) WaitResult {
 		return WaitResult{Lines: []string{"purser-validation INVALID_ARGUMENT"}, ExitCode: 2}
 	}
 	started := time.Now()
-	maxWaitSeconds := int64(9 * 60)
-	if configured, err := strconv.ParseInt(os.Getenv("PURSER_WAIT_MAX_SECONDS"), 10, 64); err == nil && configured > 0 {
-		maxWaitSeconds = configured
-	}
+	maxWaitSeconds := waitMaxSeconds(maxSeconds)
 	path := validationRecordPath(stateRoot, key, id)
-	for {
+	for ctx.Err() == nil {
 		record, err := readApplyValidation(path)
-		if err == nil && record.JobID == id && record.Status != "pending" && record.Status != "running" && record.Status != "unconfirmed" {
-			line, _ := json.Marshal(map[string]any{"status": record.Status, "reason": record.Reason, "failing_tests": boundedValidationIdentifiers(record.FailedTests)})
-			return WaitResult{Lines: []string{"purser-validation " + string(line)}, ExitCode: 0}
+		if err == nil && record.JobID == id {
+			// Receipts from before MCP waiting have no owner. Local callers retain
+			// the CLI's compatibility behavior; remote callers check the async index.
+			if owner != "" && record.SessionOwner != "" && record.SessionOwner != owner {
+				return WaitResult{Lines: []string{"purser-validation SESSION_OWNER_MISMATCH"}, ExitCode: 2}
+			}
+			if record.Status != "pending" && record.Status != "running" && record.Status != "unconfirmed" {
+				line, _ := json.Marshal(map[string]any{"status": record.Status, "reason": record.Reason, "failing_tests": boundedValidationIdentifiers(record.FailedTests)})
+				return WaitResult{Lines: []string{"purser-validation " + string(line)}, ExitCode: 0}
+			}
 		}
 		remaining := time.Duration(maxWaitSeconds)*time.Second - time.Since(started)
 		if remaining <= 0 {
 			return WaitResult{Lines: []string{"purser-validation STILL_WAITING"}, ExitCode: 0}
 		}
-		waitSleep(min(100*time.Millisecond, remaining))
+		waitPoll(ctx, min(100*time.Millisecond, remaining))
 	}
+	return WaitResult{Lines: []string{"purser-validation SESSION_ENDED"}, ExitCode: 0}
 }
 
 func persistApplyValidationSummary(stateRoot, id string, result map[string]any) {

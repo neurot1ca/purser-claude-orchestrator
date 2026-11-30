@@ -3,6 +3,7 @@
 package jobs
 
 import (
+	"context"
 	"os"
 	"syscall"
 	"time"
@@ -18,7 +19,11 @@ type OwnershipLock struct {
 	overlapped syscall.Overlapped
 }
 
-func AcquireOwnership(dir, jobID string) (*OwnershipLock, error) {
+func AcquireOwnership(dir, jobID string, contexts ...context.Context) (*OwnershipLock, error) {
+	ctx := context.Background()
+	if len(contexts) > 0 {
+		ctx = contexts[0]
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -28,6 +33,10 @@ func AcquireOwnership(dir, jobID string) (*OwnershipLock, error) {
 	}
 	l := &OwnershipLock{file: f}
 	for {
+		if err := ctx.Err(); err != nil {
+			f.Close()
+			return nil, err
+		}
 		r, _, callErr := lockFileEx.Call(f.Fd(), 3, 0, 1, 0, uintptr(unsafe.Pointer(&l.overlapped)))
 		if r != 0 {
 			return l, nil
@@ -36,7 +45,13 @@ func AcquireOwnership(dir, jobID string) (*OwnershipLock, error) {
 			f.Close()
 			return nil, callErr
 		}
-		time.Sleep(20 * time.Millisecond)
+		f.Close()
+		waitPoll(ctx, 20*time.Millisecond)
+		f, err = os.OpenFile(dir+string(os.PathSeparator)+jobID+".owner-lock", os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, err
+		}
+		l.file = f
 	}
 }
 

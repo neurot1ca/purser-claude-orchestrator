@@ -3,10 +3,12 @@
 package jobs
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 type OwnershipLock struct{ file *os.File }
@@ -22,7 +24,7 @@ func flockRetry(fd int, how int) error {
 	}
 }
 
-func AcquireOwnership(dir, jobID string) (*OwnershipLock, error) {
+func AcquireOwnership(dir, jobID string, contexts ...context.Context) (*OwnershipLock, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -30,9 +32,27 @@ func AcquireOwnership(dir, jobID string) (*OwnershipLock, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := flockRetry(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	mode := syscall.LOCK_EX
+	if len(contexts) > 0 {
+		mode |= syscall.LOCK_NB
+	}
+	for {
+		err := flockRetry(int(f.Fd()), mode)
+		if err == nil {
+			break
+		}
 		f.Close()
-		return nil, err
+		if len(contexts) == 0 || !errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, err
+		}
+		waitPoll(contexts[0], 20*time.Millisecond)
+		if err := contexts[0].Err(); err != nil {
+			return nil, err
+		}
+		f, err = os.OpenFile(filepath.Join(dir, jobID+".owner-lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &OwnershipLock{file: f}, nil
 }

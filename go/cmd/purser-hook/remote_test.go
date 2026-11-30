@@ -40,10 +40,10 @@ func TestRemoteAuthAndAllowedTools(t *testing.T) {
 		t.Fatalf("tools/list status=%d", code)
 	}
 	tools := v["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 9 {
-		t.Fatalf("tools/list has %d tools", len(tools))
+	want := map[string]bool{"codex_start": true, "codex_result": true, "codex_cancel": true, "codex_wait": true, "codex_apply": true, "host_diff": true, "host_read": true, "host_validation": true, "host_write": true, "host_release": true}
+	if len(tools) != len(want) {
+		t.Fatalf("tools/list has %d tools, want %d", len(tools), len(want))
 	}
-	want := map[string]bool{"codex_start": true, "codex_result": true, "codex_cancel": true, "codex_apply": true, "host_diff": true, "host_read": true, "host_validation": true, "host_write": true, "host_release": true}
 	for _, item := range tools {
 		name := item.(map[string]any)["name"].(string)
 		if !want[name] {

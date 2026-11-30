@@ -226,13 +226,14 @@
         "content": [
           {
             "type": "text",
-            "text": "{\"jobId\": \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", \"state\": \"RUNNING\", \"message\": \"Host identity unconfirmed\"}"
+            "text": "{\"jobId\": \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", \"state\": \"RUNNING\", \"message\": \"Host identity unconfirmed\", \"next\": \"Call codex_wait with {\\\"jobId\\\":\\\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\\\",\\\"kind\\\":\\\"job\\\"}. Repeat on STILL_WAITING. When the job reaches a terminal state, call codex_result with this jobId.\"}"
           }
         ],
         "structuredContent": {
           "jobId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
           "state": "RUNNING",
-          "message": "Host identity unconfirmed"
+          "message": "Host identity unconfirmed",
+          "next": "Call codex_wait with {\"jobId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"kind\":\"job\"}. Repeat on STILL_WAITING. When the job reaches a terminal state, call codex_result with this jobId."
         },
         "isError": false
       },

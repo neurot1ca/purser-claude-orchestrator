@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -19,9 +21,11 @@ import (
 	"purser-hook/internal/waiter"
 )
 
+const waitMCPSchema = `{"name":"codex_wait","description":"Wait up to 50 seconds for a job or host validation. Repeat on STILL_WAITING.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"jobId":{"type":"string"},"kind":{"type":"string","enum":["job","validation"],"default":"job"}},"required":["jobId"]}}`
+
 // codex_result must reach PostToolUse before Claude persists oversized text;
 // Post replaces it with a compact bundle and retains the full report artifact.
-const mcpSchemas = `[{"name":"codex","description":"Run a new thread synchronously; include the ORCH first line.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"},"label":{"type":"string","description":"Task label in user's language (up to 80 characters)."},"model":{"type":"string"},"cwd":{"type":"string"},"config":{"type":"object"},"developer-instructions":{"type":"string"},"base-instructions":{"type":"string"},"compact-prompt":{"type":"string"},"sandbox":{"type":"string","enum":["read-only","workspace-write","danger-full-access"]},"approval-policy":{"type":"string","enum":["on-request","never"]}},"required":["prompt"]}},{"name":"codex-reply","description":"Continue a server thread synchronously; supply its threadId.","inputSchema":{"type":"object","properties":{"threadId":{"type":"string"},"prompt":{"type":"string"},"label":{"type":"string","description":"Task label in user's language; omitted reuses the thread label (up to 80 characters)."}},"required":["threadId","prompt"]}},{"name":"codex_start","description":"Start a durable job; include ORCH. Resume with mode=reply and threadId; follow next.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"},"label":{"type":"string","description":"Task label in user's language (up to 80 characters)."},"model":{"type":"string"},"cwd":{"type":"string"},"config":{"type":"object"},"developer-instructions":{"type":"string"},"base-instructions":{"type":"string"},"compact-prompt":{"type":"string"},"sandbox":{"type":"string","enum":["read-only","workspace-write","danger-full-access"]},"approval-policy":{"type":"string","enum":["on-request","never"]},"mode":{"type":"string","enum":["new","reply"]},"worktree":{"type":"boolean"},"threadId":{"type":"string"},"timeoutSeconds":{"type":"number","exclusiveMinimum":0},"etaMinutes":{"type":"integer"}},"required":["prompt"]}},{"name":"codex_result","_meta":{"anthropic/maxResultSizeChars":500000},"description":"Finalize a completed job and return its review bundle; follow start.next first. Set artifact to bundle for the full review bundle, plan for the complete plan, or M<N> for one plan milestone section, without finalizing the job.","inputSchema":{"type":"object","properties":{"jobId":{"type":"string"},"adopt":{"type":"boolean","description":"After user consent, finalize a job from an earlier session in this project."},"artifact":{"type":"string","description":"bundle, plan, or a milestone ID such as M1; artifact reads do not change job state."}},"required":["jobId"]}},{"name":"codex_cancel","description":"Stop a running job or discard an unapplied finished job.","inputSchema":{"type":"object","properties":{"jobId":{"type":"string"},"reason":{"type":"string"}},"required":["jobId"]}},{"name":"codex_apply","description":"Apply a reviewed job patch; acceptOnly records acceptance without applying.","inputSchema":{"type":"object","properties":{"jobId":{"type":"string"},"resolved":{"type":"boolean","description":"Record a hand-resolved conflict after verifying the repository."},"reviewer1Valid":{"type":"integer","minimum":0,"description":"Reviewer valid count."},"reviewer1False":{"type":"integer","minimum":0,"description":"Reviewer false count."},"acceptOnly":{"type":"boolean"},"revision":{"type":"string","description":"Reviewed changed-paths digest; required for plain apply and acceptOnly."}},"required":["jobId"]}}]`
+const mcpSchemas = `[{"name":"codex","description":"Run a new thread synchronously; include the ORCH first line.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"},"label":{"type":"string","description":"Task label in user's language (up to 80 characters)."},"model":{"type":"string"},"cwd":{"type":"string"},"config":{"type":"object"},"developer-instructions":{"type":"string"},"base-instructions":{"type":"string"},"compact-prompt":{"type":"string"},"sandbox":{"type":"string","enum":["read-only","workspace-write","danger-full-access"]},"approval-policy":{"type":"string","enum":["on-request","never"]}},"required":["prompt"]}},{"name":"codex-reply","description":"Continue a server thread synchronously; supply its threadId.","inputSchema":{"type":"object","properties":{"threadId":{"type":"string"},"prompt":{"type":"string"},"label":{"type":"string","description":"Task label in user's language; omitted reuses the thread label (up to 80 characters)."}},"required":["threadId","prompt"]}},{"name":"codex_start","description":"Start a durable job; include ORCH. Resume with mode=reply and threadId; follow next.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"},"label":{"type":"string","description":"Task label in user's language (up to 80 characters)."},"model":{"type":"string"},"cwd":{"type":"string"},"config":{"type":"object"},"developer-instructions":{"type":"string"},"base-instructions":{"type":"string"},"compact-prompt":{"type":"string"},"sandbox":{"type":"string","enum":["read-only","workspace-write","danger-full-access"]},"approval-policy":{"type":"string","enum":["on-request","never"]},"mode":{"type":"string","enum":["new","reply"]},"worktree":{"type":"boolean"},"threadId":{"type":"string"},"timeoutSeconds":{"type":"number","exclusiveMinimum":0},"etaMinutes":{"type":"integer"}},"required":["prompt"]}},{"name":"codex_result","_meta":{"anthropic/maxResultSizeChars":500000},"description":"Finalize a completed job and return its review bundle; follow start.next first. Set artifact to bundle for the full review bundle, plan for the complete plan, or M<N> for one plan milestone section, without finalizing the job.","inputSchema":{"type":"object","properties":{"jobId":{"type":"string"},"adopt":{"type":"boolean","description":"After user consent, finalize a job from an earlier session in this project."},"artifact":{"type":"string","description":"bundle, plan, or a milestone ID such as M1; artifact reads do not change job state."}},"required":["jobId"]}},{"name":"codex_cancel","description":"Stop a running job or discard an unapplied finished job.","inputSchema":{"type":"object","properties":{"jobId":{"type":"string"},"reason":{"type":"string"}},"required":["jobId"]}},` + waitMCPSchema + `,{"name":"codex_apply","description":"Apply a reviewed job patch; acceptOnly records acceptance without applying.","inputSchema":{"type":"object","properties":{"jobId":{"type":"string"},"resolved":{"type":"boolean","description":"Record a hand-resolved conflict after verifying the repository."},"reviewer1Valid":{"type":"integer","minimum":0,"description":"Reviewer valid count."},"reviewer1False":{"type":"integer","minimum":0,"description":"Reviewer false count."},"acceptOnly":{"type":"boolean"},"revision":{"type":"string","description":"Reviewed changed-paths digest; required for plain apply and acceptOnly."}},"required":["jobId"]}}]`
 
 type mcpServer struct {
 	ctx     context.Context
@@ -220,7 +224,7 @@ func (s *mcpServer) runCall(ctx context.Context, key string, id json.RawMessage,
 			tool = pythonMCPValue(name)
 		}
 		switch tool {
-		case "codex", "codex-reply", "codex_start", "codex_result", "codex_cancel", "codex_apply", "host_diff", "host_read", "host_validation", "host_write", "host_release":
+		case "codex", "codex-reply", "codex_start", "codex_result", "codex_cancel", "codex_wait", "codex_apply", "host_diff", "host_read", "host_validation", "host_write", "host_release":
 		default:
 			result = legacyError(nil, "unknown tool: "+tool)
 			return
@@ -242,6 +246,10 @@ func (s *mcpServer) runCall(ctx context.Context, key string, id json.RawMessage,
 		if s.remote != nil {
 			if !remoteToolAllowed(tool) {
 				result = legacyError(nil, "tool is not available remotely: "+tool)
+				return
+			}
+			if tool == "codex_wait" {
+				result = waitMCP(ctx, stateRoot(), args, s.remote)
 				return
 			}
 			if tool == "codex_apply" {
@@ -543,6 +551,9 @@ func localPreparedMCPTool(tool string) bool {
 }
 
 func dispatchLocalMCPCall(ctx context.Context, tool string, args map[string]any) map[string]any {
+	if tool == "codex_wait" {
+		return waitMCP(ctx, stateRoot(), args, nil)
+	}
 	var result map[string]any
 	value, err := dispatchOperation(ctx, tool, args, stateRoot())
 	if err != nil {
@@ -559,4 +570,62 @@ func dispatchLocalMCPCall(ctx context.Context, tool string, args map[string]any)
 		result = value
 	}
 	return result
+}
+
+func waitMCP(ctx context.Context, root string, args map[string]any, remote *remoteConfig) map[string]any {
+	id, _ := args["jobId"].(string)
+	if _, err := hex.DecodeString(id); len(id) != 64 || err != nil || id != strings.ToLower(id) {
+		return legacyError(nil, "invalid jobId")
+	}
+	kind := "job"
+	if value, exists := args["kind"]; exists {
+		kind, _ = value.(string)
+		if kind != "job" && kind != "validation" {
+			return legacyError(nil, "kind must be job or validation")
+		}
+	}
+	ownerToken := ""
+	if remote == nil {
+		owner, err := waiter.ParseOwner(os.Getenv("PURSER_SESSION_OWNER"))
+		if err != nil {
+			return legacyError(nil, "SESSION_OWNER_UNAVAILABLE")
+		}
+		actual, err := waiter.PinOwner(owner.PID)
+		if err != nil || actual != owner {
+			return legacyError(nil, "SESSION_OWNER_MISMATCH")
+		}
+		ownerToken = owner.String()
+	} else if reason := remoteJobRepoError(remote, id); reason != "" {
+		return legacyError(nil, reason)
+	}
+	const maxSeconds = 50
+	var result jobs.WaitResult
+	if kind == "job" || remote != nil {
+		index, err := jobs.Read(filepath.Join(root, "async_jobs", id+".json"))
+		if err != nil {
+			return legacyError(nil, "unknown async job")
+		}
+		var recordedID, recordedOwner string
+		field := "session_owner"
+		if remote != nil {
+			field, ownerToken = "session_id", remote.session
+		}
+		if !index.Get("jobId", &recordedID) || recordedID != id ||
+			!index.Get(field, &recordedOwner) || recordedOwner == "" || recordedOwner != ownerToken {
+			return legacyError(nil, "SESSION_OWNER_MISMATCH")
+		}
+	}
+	if kind == "job" {
+		result = jobs.ObserveJob(ctx, root, id, maxSeconds)
+	} else {
+		if remote != nil {
+			// Remote identity was checked against the durable async index above.
+			ownerToken = ""
+		}
+		result = jobs.ObserveApplyValidation(ctx, root, id, ownerToken, maxSeconds)
+	}
+	return map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": strings.Join(result.Lines, "\n")}},
+		"isError": result.ExitCode > 1 && result.ExitCode != 4,
+	}
 }

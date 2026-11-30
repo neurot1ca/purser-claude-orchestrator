@@ -16,6 +16,50 @@ const options = { plugins: [
   },
 ] }
 
+test('read-only wait forwards the Go allow decision without a handoff', options, async ($, on) => {
+  on('env.get', (_$, e) => ({ value: e.name === 'OS' ? 'Windows_NT' : e.name === 'PROCESSOR_ARCHITECTURE' ? 'AMD64' : undefined }))
+  on('session.id', () => ({ value: 'wait-session' }))
+  on('session.cwd', () => ({ value: 'C:/repo' }))
+  const specific = { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'Purser read-only job observation' }
+  on('process.run', (_$, e) => {
+    expect(e.argv).toHaveLength(1)
+    expect(JSON.parse(e.init!.stdin!)).toMatchObject({
+      hook_event_name: 'PreToolUse', tool_name: 'mcp__plugin_purser_codex-main__codex_wait',
+    })
+    return { value: { exitCode: 0, stdout: JSON.stringify({ hookSpecificOutput: specific }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const toasts: string[] = []
+  on('ui.toast', (_$, e) => { toasts.push(e.text); return { value: undefined } })
+  on('tool.call', () => ({ result: 'waited' }))
+  await $.tool.call({ tool: 'mcp__plugin_purser_codex-main__codex_wait', jobId: 'job' })
+  expect(toasts).toContain(`p66-result:${JSON.stringify({ hookSpecificOutput: specific })}`)
+})
+
+for (const failure of ['malformed stdout', 'missing output', 'nonzero exit', 'process failure']) {
+  test(`read-only wait continues after ${failure}`, options, async ($, on) => {
+    on('env.get', (_$, e) => ({ value: e.name === 'OS' ? 'Windows_NT' : e.name === 'PROCESSOR_ARCHITECTURE' ? 'AMD64' : undefined }))
+    on('session.id', () => ({ value: 'wait-session' }))
+    on('session.cwd', () => ({ value: 'C:/repo' }))
+    on('process.run', () => {
+      if (failure === 'process failure') throw new Error('binary unavailable')
+      return { value: {
+        exitCode: failure === 'nonzero exit' ? 1 : 0,
+        stdout: failure === 'malformed stdout' ? '{' : '{}',
+        stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
+      } }
+    })
+    const toasts: string[] = []
+    on('ui.toast', (_$, e) => { toasts.push(e.text); return { value: undefined } })
+    const toolCalls: unknown[] = []
+    stubToolCall(on, toolCalls)
+
+    await $.tool.call({ tool: 'mcp__plugin_purser_codex-main__codex_wait', jobId: 'job' })
+
+    expect(toolCalls).toHaveLength(1)
+    expect(toasts).toContain('p66-result:{}')
+  })
+}
+
 function stubGo(
   on: On, stdout: string, calls: string[], toasts: string[],
   env: Record<string, string> = { OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: 'AMD64' },

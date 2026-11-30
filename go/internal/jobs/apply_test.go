@@ -51,7 +51,7 @@ func TestApplyReturnsReadyMilestonesAndRefreshesCachedReadiness(t *testing.T) {
 	if ok || !valid || validation["status"] != "pending" {
 		t.Fatalf("apply released dependent before host validation: %#v", result)
 	}
-	if result["waiter"] == nil || !strings.Contains(result["next"].(string), "in the background") {
+	if result["waiter"] == nil || !strings.Contains(result["next"].(string), "STILL_WAITING") {
 		t.Fatalf("pending apply did not provide a background waiter: %#v", result)
 	}
 	state, err := contextio.ReadPlanForTask(root, repo, "plan")

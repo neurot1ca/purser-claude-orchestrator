@@ -37,7 +37,19 @@ func Wait(stateRoot, jobID string) WaitResult {
 
 // WaitContext stops observation only; session cancellation never cancels a job.
 func WaitContext(ctx context.Context, stateRoot, jobID string, maxSeconds ...int64) WaitResult {
-	started := waitNow()
+	return waitJob(ctx, stateRoot, jobID, false, maxSeconds...)
+}
+
+// ObserveJob records only observation receipts. Terminal receipts suppress duplicate
+// contextio failure notices; stall receipts suppress duplicate stall episodes.
+// Neither receipt changes job execution, and recovery remains disabled here.
+func ObserveJob(ctx context.Context, stateRoot, jobID string, maxSeconds int64) WaitResult {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(maxSeconds)*time.Second)
+	defer cancel()
+	return waitJob(ctx, stateRoot, jobID, true, maxSeconds)
+}
+
+func waitMaxSeconds(maxSeconds []int64) int64 {
 	maxWaitSeconds := int64(9 * 60)
 	if configured, err := strconv.ParseInt(os.Getenv("PURSER_WAIT_MAX_SECONDS"), 10, 64); err == nil && configured > 0 {
 		maxWaitSeconds = configured
@@ -45,28 +57,40 @@ func WaitContext(ctx context.Context, stateRoot, jobID string, maxSeconds ...int
 	if len(maxSeconds) > 0 && maxSeconds[0] > 0 && maxSeconds[0] < maxWaitSeconds {
 		maxWaitSeconds = maxSeconds[0]
 	}
+	return maxWaitSeconds
+}
+
+func waitJob(ctx context.Context, stateRoot, jobID string, readOnly bool, maxSeconds ...int64) WaitResult {
+	started := waitNow()
+	maxWaitSeconds := waitMaxSeconds(maxSeconds)
 	if !validWaitID(jobID) {
 		return WaitResult{Lines: []string{"purser-wait " + jobID + " UNKNOWN_JOB"}, ExitCode: 2}
 	}
 	dir := filepath.Join(stateRoot, "codex_exec_mcp", "jobs")
-	if readJobWithRetry(dir, jobID) == nil {
+	if readJobWithRetry(ctx, dir, jobID) == nil && ctx.Err() == nil {
 		return WaitResult{Lines: []string{"purser-wait " + jobID + " UNKNOWN_JOB"}, ExitCode: 2}
 	}
 	recoveryAttempted := false
 	for {
 		if ctx.Err() != nil {
+			if readOnly && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return WaitResult{Lines: []string{"purser-wait " + jobID + " STILL_WAITING"}, ExitCode: 0}
+			}
 			return WaitResult{Lines: []string{"purser-wait " + jobID + " SESSION_ENDED"}, ExitCode: 0}
 		}
-		job := readJobWithRetry(dir, jobID)
+		job := readJobWithRetry(ctx, dir, jobID)
+		if ctx.Err() != nil {
+			continue
+		}
 		if job == nil {
-			return reportWaitRecord(dir, jobID, nil)
+			return reportWaitRecord(ctx, dir, jobID, nil)
 		}
 		values := recordMap(job)
 		state, ok := values["state"].(string)
-		if ok && waitTerminal[state] {
-			return reportWaitRecord(dir, jobID, job)
+		if ok && (waitTerminal[state] || readOnly && state == "EXPIRED") {
+			return reportWaitRecord(ctx, dir, jobID, job)
 		}
-		if state == "RUNNING" && !recoveryAttempted {
+		if !readOnly && state == "RUNNING" && !recoveryAttempted {
 			pid, pidOK := recoveryInteger(job, "hostPid")
 			created, createdOK := recoveryInteger(job, "hostCreatedAt")
 			if pidOK && pid > 0 && int64(int(pid)) == pid && createdOK &&
@@ -77,8 +101,8 @@ func WaitContext(ctx context.Context, stateRoot, jobID string, maxSeconds ...int
 				continue
 			}
 		}
-		if stalled, claimed := surfaceWaitStall(dir, jobID, values); claimed {
-			return WaitResult{Lines: stallWaitLines(jobID, stalled), ExitCode: 4}
+		if stalled, claimed := surfaceWaitStall(ctx, dir, jobID, values); claimed {
+			return WaitResult{Lines: stallWaitLines(jobID, stalled, readOnly), ExitCode: 4}
 		}
 		port, portOK := waitSignalPort(job)
 		token, tokenOK := values["signalToken"].(string)
@@ -88,13 +112,13 @@ func WaitContext(ctx context.Context, stateRoot, jobID string, maxSeconds ...int
 		}
 		remainingSeconds := deadline - float64(waitNow().UnixNano())/1e9
 		if remainingSeconds <= 0 {
-			return reportWaitRecord(dir, jobID, nil)
+			return reportWaitRecord(ctx, dir, jobID, nil)
 		}
 		remainingWaitSeconds := float64(maxWaitSeconds) - waitNow().Sub(started).Seconds()
 		if remainingWaitSeconds <= 0 {
 			return WaitResult{Lines: []string{"purser-wait " + jobID + " STILL_WAITING"}, ExitCode: 0}
 		}
-		if port != 0 {
+		if !readOnly && port != 0 {
 			wait := time.Duration(math.Min(1, math.Min(remainingSeconds, remainingWaitSeconds)) * float64(time.Second))
 			_, _ = SignalWait("127.0.0.1:"+strconv.Itoa(port), jobID, token, wait)
 		}
@@ -102,7 +126,12 @@ func WaitContext(ctx context.Context, stateRoot, jobID string, maxSeconds ...int
 		remainingWaitSeconds = float64(maxWaitSeconds) - waitNow().Sub(started).Seconds()
 		pause := math.Min(0.1, math.Min(remainingSeconds, remainingWaitSeconds))
 		if pause > 0 {
-			waitSleep(time.Duration(pause * float64(time.Second)))
+			duration := time.Duration(pause * float64(time.Second))
+			if readOnly {
+				waitPoll(ctx, duration)
+			} else {
+				waitSleep(duration)
+			}
 		}
 	}
 }
@@ -120,10 +149,19 @@ func validWaitID(id string) bool {
 	return true
 }
 
-func readJobWithRetry(dir, id string) *Record {
+func waitPoll(ctx context.Context, pause time.Duration) {
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+func readJobWithRetry(ctx context.Context, dir, id string) *Record {
 	path := filepath.Join(dir, id+".json")
 	until := time.Now().Add(time.Second)
-	for {
+	for ctx.Err() == nil {
 		record, err := Read(path)
 		if err == nil {
 			var got string
@@ -135,8 +173,9 @@ func readJobWithRetry(dir, id string) *Record {
 		if !waitPermissionError(err) || !time.Now().Before(until) {
 			return nil
 		}
-		time.Sleep(min(20*time.Millisecond, time.Until(until)))
+		waitPoll(ctx, min(20*time.Millisecond, time.Until(until)))
 	}
+	return nil
 }
 
 func waitPermissionError(err error) bool {
@@ -180,17 +219,17 @@ func isASCII(value string) bool {
 	return true
 }
 
-func surfaceWaitStall(dir, id string, values map[string]any) (map[string]any, bool) {
+func surfaceWaitStall(ctx context.Context, dir, id string, values map[string]any) (map[string]any, bool) {
 	stall, valid := waitNumber(values["stallDetectedAt"])
 	if values["state"] != "RUNNING" || values["errorCode"] != "STALLED" || !valid {
 		return nil, false
 	}
-	lock, err := AcquireOwnership(dir, id)
+	lock, err := AcquireOwnership(dir, id, ctx)
 	if err != nil {
 		return nil, false
 	}
 	defer func() { _ = lock.Release() }()
-	current := readJobWithRetry(dir, id)
+	current := readJobWithRetry(ctx, dir, id)
 	if current == nil {
 		return nil, false
 	}
@@ -211,7 +250,7 @@ func waitNumber(value any) (float64, bool) {
 	return number, ok && !math.IsNaN(number) && !math.IsInf(number, 0)
 }
 
-func stallWaitLines(id string, job map[string]any) []string {
+func stallWaitLines(id string, job map[string]any, mcp bool) []string {
 	lines := []string{"purser-wait " + id + " STALLED (worker still running)"}
 	var lastActivity float64
 	lastActivityValid := false
@@ -223,13 +262,19 @@ func stallWaitLines(id string, job map[string]any) []string {
 		minutes = max(0, int((float64(time.Now().UnixNano())/1e9-lastActivity)/60))
 	}
 	receipt := "> ⚓ **Purser has seen no worker activity for " + strconv.Itoa(minutes) + " minutes.** The job is still running; I'm checking its status."
-	lines = append(lines, "Do not call codex_result yet. Restart "+waiter.Command(id)+" in the background (use the PowerShell tool on Windows); continue waiting. Tell the user in the user's language exactly one line, translated from: \""+receipt+"\" Do not show the jobId to the user.")
+	var next string
+	if mcp {
+		next = "Call " + waiter.MCPCall(id, "job") + " to continue waiting."
+	} else {
+		next = "Restart " + waiter.Command(id) + " in the background (use the PowerShell tool on Windows); continue waiting."
+	}
+	lines = append(lines, "Do not call codex_result yet. "+next+" Tell the user in the user's language exactly one line, translated from: \""+receipt+"\" Do not show the jobId to the user.")
 	return lines
 }
 
-func reportWaitRecord(dir, id string, job *Record) WaitResult {
+func reportWaitRecord(ctx context.Context, dir, id string, job *Record) WaitResult {
 	if job == nil {
-		job = readJobWithRetry(dir, id)
+		job = readJobWithRetry(ctx, dir, id)
 	}
 	if job == nil {
 		return WaitResult{Lines: []string{"purser-wait " + id + " UNKNOWN_JOB"}, ExitCode: 3}
@@ -240,7 +285,7 @@ func reportWaitRecord(dir, id string, job *Record) WaitResult {
 		return WaitResult{Lines: []string{"purser-wait " + id + " INVALID_JOB"}, ExitCode: 3}
 	}
 	if waitTerminal[state] {
-		observeWaitTerminal(dir, id, state)
+		observeWaitTerminal(ctx, dir, id, state)
 	}
 	code := 3
 	if state == "SUCCEEDED" {
@@ -251,13 +296,13 @@ func reportWaitRecord(dir, id string, job *Record) WaitResult {
 	return WaitResult{Lines: []string{"purser-wait " + id + " " + state}, ExitCode: code}
 }
 
-func observeWaitTerminal(dir, id, state string) {
-	lock, err := AcquireOwnership(dir, id)
+func observeWaitTerminal(ctx context.Context, dir, id, state string) {
+	lock, err := AcquireOwnership(dir, id, ctx)
 	if err != nil {
 		return
 	}
 	defer func() { _ = lock.Release() }()
-	current := readJobWithRetry(dir, id)
+	current := readJobWithRetry(ctx, dir, id)
 	if current == nil {
 		return
 	}

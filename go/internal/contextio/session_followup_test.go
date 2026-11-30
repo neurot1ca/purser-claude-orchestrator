@@ -42,11 +42,11 @@ func TestFollowupWaiterInstructions(t *testing.T) {
 	})
 
 	if got := followupHints(root, project, session, "startup", ""); !strings.Contains(got,
-		"Start "+waiter.Command(jobID)+" in the background (use the PowerShell tool on Windows); call codex_result when it finishes, without adopt or asking the user.") {
+		"Call "+waiter.MCPCall(jobID, "job")+". Repeat on STILL_WAITING. Call codex_result when the job finishes, without adopt or asking the user.") {
 		t.Fatalf("running job hint = %q", got)
 	}
 	if got := stallInstruction(jobID, nil); !strings.Contains(got,
-		"Restart "+waiter.Command(jobID)+" in the background (use the PowerShell tool on Windows); continue waiting.") {
+		"Call "+waiter.MCPCall(jobID, "job")+" to continue waiting.") {
 		t.Fatalf("stall instruction = %q", got)
 	}
 }
@@ -101,7 +101,7 @@ func TestFollowupHintsSurfacesRecentFinishedJob(t *testing.T) {
 
 func TestFollowupHintsSurfacesRunningJob(t *testing.T) {
 	root, project, session := followupHintFixture(t, "RUNNING", nil)
-	if got := followupHints(root, project, session, "startup", ""); !strings.Contains(got, "call codex_result when it finishes") {
+	if got := followupHints(root, project, session, "startup", ""); !strings.Contains(got, "Call "+waiter.MCPCall(hashText("call"), "job")) {
 		t.Fatalf("running job hint = %q, want wait instruction", got)
 	}
 }
@@ -167,7 +167,7 @@ func TestFollowupHintsSurfacesRecentForeignJobWithUnknownOwnerOnStartup(t *testi
 
 func TestFollowupHintsKeepsSameSessionJobOnCompact(t *testing.T) {
 	root, project, session := followupHintFixture(t, "RUNNING", nil)
-	if got := followupHints(root, project, session, "compact", ""); !strings.Contains(got, "call codex_result when it finishes") {
+	if got := followupHints(root, project, session, "compact", ""); !strings.Contains(got, "Call "+waiter.MCPCall(hashText("call"), "job")) {
 		t.Fatalf("same-session compact hint = %q, want waiter instruction", got)
 	}
 }
@@ -190,7 +190,7 @@ func TestFollowupHintsSortsNewestBeforeLimitingCandidates(t *testing.T) {
 	if err := os.Chtimes(newest, now, now); err != nil {
 		t.Fatal(err)
 	}
-	if got := followupHints(root, project, session, "startup", ""); !strings.Contains(got, "call codex_result when it finishes") {
+	if got := followupHints(root, project, session, "startup", ""); !strings.Contains(got, "Call "+waiter.MCPCall(hashText("call"), "job")) {
 		t.Fatalf("newest job was dropped before candidate limit: %q", got)
 	}
 }

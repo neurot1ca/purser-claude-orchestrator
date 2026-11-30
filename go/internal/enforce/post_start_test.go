@@ -7,12 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 
 	"purser-hook/internal/lease"
-	"purser-hook/internal/pluginroot"
 )
 
 func TestPostStartPythonWriteFixture(t *testing.T) {
@@ -131,140 +129,6 @@ func TestPostStartPythonWriteFixture(t *testing.T) {
 			}
 			if !reflect.DeepEqual(states, tc.LeaseStates) {
 				t.Errorf("lease states = %v, want %v", states, tc.LeaseStates)
-			}
-		})
-	}
-}
-
-func TestPostStartWaiterUsesExecutablePath(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("PURSER_STATE_DIR", root)
-	repo := filepath.Join(root, "repo")
-	if err := os.MkdirAll(filepath.Join(repo, ".claude", "hooks", "orchestrator"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CLAUDE_PLUGIN_ROOT", repo)
-	event := map[string]any{"hook_event_name": "PostToolUse", "tool_name": "mcp__codex-main__codex_start",
-		"tool_use_id": "absolute-waiter", "session_id": "waiter-session"}
-	call, _ := callKey(event)
-	jobID := jobHash("waiter-call")
-	pending := map[string]any{"async_call": "waiter-call", "async_ready": true, "session_id": "waiter-session",
-		"tool_use_id": "absolute-waiter", "project_key": "project"}
-	path := filepath.Join(root, "pending", call+".json")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeFixtureJSON(path, pending); err != nil {
-		t.Fatal(err)
-	}
-	event["tool_response"] = map[string]any{"structuredContent": map[string]any{"jobId": jobID, "state": "RUNNING"}}
-	got, err := postStart(event, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	output := mapValue(got["hookSpecificOutput"])
-	entries, _ := output["updatedToolOutput"].([]any)
-	if len(entries) == 0 {
-		t.Fatalf("post-start response has no output: %#v", got)
-	}
-	text := stringValue(mapValue(entries[0])["text"])
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(text), &payload); err != nil {
-		t.Fatal(err)
-	}
-	executable, err := pluginroot.RuntimeExecutable(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolved, err := filepath.EvalSymlinks(executable)
-	if err == nil {
-		executable = resolved
-	}
-	executable, err = filepath.Abs(executable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	next := stringValue(payload["next"])
-	command := `'` + executable + `' wait ` + jobID + ` --session-owner `
-	if runtime.GOOS == "windows" {
-		command = "& '" + executable + "' wait " + jobID + " --session-owner "
-	}
-	if !strings.Contains(next, command) || !strings.Contains(next, " wait ") || strings.Contains(strings.ToLower(next), "python") {
-		t.Fatalf("next command does not invoke Go waiter by executable path: %s", next)
-	}
-	if strings.Contains(next, "--max-seconds") {
-		t.Fatalf("main-Claude waiter unexpectedly has a bounded observation flag: %s", next)
-	}
-}
-
-func TestPostStartSubagentWaiterHasShortBound(t *testing.T) {
-	root := t.TempDir()
-	event := map[string]any{"hook_event_name": "PostToolUse", "tool_name": "mcp__codex-main__codex_start",
-		"tool_use_id": "subagent-waiter", "session_id": "subagent-waiter-session", "agent_id": "dispatcher-1"}
-	call, _ := callKey(event)
-	jobID := jobHash("subagent-waiter-call")
-	pending := map[string]any{"async_call": "subagent-waiter-call", "async_ready": true,
-		"session_id": event["session_id"], "tool_use_id": event["tool_use_id"], "project_key": "project"}
-	path := filepath.Join(root, "pending", call+".json")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeFixtureJSON(path, pending); err != nil {
-		t.Fatal(err)
-	}
-	event["tool_response"] = map[string]any{"structuredContent": map[string]any{"jobId": jobID, "state": "RUNNING"}}
-	got, err := postStart(event, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries, ok := mapValue(got["hookSpecificOutput"])["updatedToolOutput"].([]any)
-	if !ok || len(entries) == 0 {
-		t.Fatalf("post-start response has no output: %#v", got)
-	}
-	next := stringValue(mapValue(entries[0])["text"])
-	if !strings.Contains(next, "--max-seconds 150") || !strings.Contains(next, "wait "+jobID) {
-		t.Fatalf("subagent waiter lacks bounded command: %s", next)
-	}
-}
-
-func TestPostStartWaiterModeUsesClaudeEntrypoint(t *testing.T) {
-	for _, tc := range []struct {
-		name, entrypoint, wantMode string
-	}{
-		{name: "headless_sdk_cli", entrypoint: "sdk-cli", wantMode: "foreground"},
-		{name: "absent_entrypoint", entrypoint: "", wantMode: "background"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("CLAUDE_CODE_ENTRYPOINT", tc.entrypoint)
-			root := t.TempDir()
-			event := map[string]any{"hook_event_name": "PostToolUse", "tool_name": "mcp__codex-main__codex_start",
-				"tool_use_id": "mode-" + tc.name, "session_id": "waiter-mode-session"}
-			call, _ := callKey(event)
-			jobID := jobHash("waiter-mode-" + tc.name)
-			pending := map[string]any{"async_call": "waiter-mode-" + tc.name, "async_ready": true,
-				"session_id": event["session_id"], "tool_use_id": event["tool_use_id"], "project_key": "project"}
-			path := filepath.Join(root, "pending", call+".json")
-			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := writeFixtureJSON(path, pending); err != nil {
-				t.Fatal(err)
-			}
-			event["tool_response"] = map[string]any{"structuredContent": map[string]any{"jobId": jobID, "state": "RUNNING"}}
-			got, err := postStart(event, root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			entries, ok := mapValue(got["hookSpecificOutput"])["updatedToolOutput"].([]any)
-			if !ok || len(entries) == 0 {
-				t.Fatalf("post-start response has no updated tool output: %#v", got)
-			}
-			var payload map[string]any
-			if err := json.Unmarshal([]byte(stringValue(mapValue(entries[0])["text"])), &payload); err != nil {
-				t.Fatal(err)
-			}
-			if next := stringValue(payload["next"]); !strings.HasPrefix(next, "Run in the "+tc.wantMode+" (use the PowerShell tool on Windows): ") {
-				t.Fatalf("next instruction = %q, want %s mode", next, tc.wantMode)
 			}
 		})
 	}
@@ -411,28 +275,6 @@ func writeFixtureJSON(path string, value any) error {
 func normalizePostStart(value any, root, repo, project string) any {
 	switch item := value.(type) {
 	case string:
-		var payload map[string]any
-		if json.Unmarshal([]byte(item), &payload) == nil {
-			if next, ok := payload["next"].(string); ok {
-				const commandPrefix = `Run in the background (use the PowerShell tool on Windows): `
-				const waiterSeparator = ` wait `
-				if strings.HasPrefix(next, commandPrefix) {
-					if separator := strings.Index(next[len(commandPrefix):], waiterSeparator); separator >= 0 {
-						jobCommand := next[len(commandPrefix)+separator+len(waiterSeparator):]
-						// The legacy oracle predates pinned session ownership.
-						if start := strings.Index(jobCommand, " --session-owner "); start >= 0 {
-							if end := strings.Index(jobCommand[start:], " ; "); end >= 0 {
-								jobCommand = jobCommand[:start] + jobCommand[start+end:]
-							}
-						}
-						payload["next"] = commandPrefix + `__WAITER__ wait ` + jobCommand
-						if normalized, err := canonicalJSON(payload); err == nil {
-							item = string(normalized)
-						}
-					}
-				}
-			}
-		}
 		item = strings.ReplaceAll(item, strings.ReplaceAll(root, `\`, `\\`), "__ROOT__")
 		item = strings.ReplaceAll(item, root, "__ROOT__")
 		item = strings.ReplaceAll(item, strings.ReplaceAll(repo, `\`, `\\`), "__ROOT__/repo")

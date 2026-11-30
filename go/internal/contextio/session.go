@@ -577,7 +577,7 @@ func followupHints(root, key, session, source, language string) string {
 			instruction = stallInstruction(id, liveness["lastActivityAt"])
 		case state == "QUEUED" || state == "RUNNING":
 			if sameSession {
-				instruction = "Start " + waiter.Command(id) + " in the background (use the PowerShell tool on Windows); call codex_result when it finishes, without adopt or asking the user."
+				instruction = "Call " + waiter.MCPCall(id, "job") + ". Repeat on STILL_WAITING. Call codex_result when the job finishes, without adopt or asking the user."
 			} else {
 				message = fmt.Sprintf("⚓ The Codex task I started before the app closed (%s) is still running while the app is closed. I'll let you know when it finishes.", task)
 				instruction = "When it finishes, ask for the user's agreement before calling codex_result with adopt: true."
@@ -665,7 +665,7 @@ func stallInstruction(jobID string, lastActivity any) string {
 		}
 	}
 	receipt := fmt.Sprintf("> ⚓ **Purser has seen no worker activity for %d minutes.** The job is still running; I'm checking its status.", minutes)
-	return "Do not call codex_result yet. Restart " + waiter.Command(jobID) + " in the background (use the PowerShell tool on Windows); continue waiting. Tell the user in the user's language exactly one line, translated from: \"" + receipt + "\""
+	return "Do not call codex_result yet. Call " + waiter.MCPCall(jobID, "job") + " to continue waiting. Tell the user in the user's language exactly one line, translated from: \"" + receipt + "\""
 }
 func hashText(value string) string {
 	sum := sha256.Sum256([]byte(value))

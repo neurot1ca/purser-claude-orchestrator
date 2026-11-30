@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,19 +86,11 @@ func postStart(event map[string]any, root string) (map[string]any, error) {
 		return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PostToolUse",
 			field: []any{map[string]any{"type": "text", "text": string(textValue)}}}}, nil
 	}
-	mode := "background"
-	if strings.HasPrefix(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "sdk-") {
-		mode = "foreground"
-	}
 	result := map[string]any{"jobId": jobID, "state": state}
 	if state == "SUCCEEDED" {
 		result["next"] = "Call codex_result with this jobId."
 	} else {
-		waitCommand := waiter.Command(jobID)
-		if stringValue(event["agent_id"]) != "" {
-			waitCommand = waiter.Command(jobID, 150)
-		}
-		result["next"] = fmt.Sprintf("Run in the %s (use the PowerShell tool on Windows): %s ; if it prints STILL_WAITING, run it again; otherwise call codex_result with this jobId.", mode, waitCommand)
+		result["next"] = waiter.JobNext(jobID)
 	}
 	textValue, _ := canonicalJSON(result)
 	return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PostToolUse",

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"purser-hook/internal/enforce"
 	"purser-hook/internal/lease"
+	"purser-hook/internal/waiter"
 )
 
 const jobOutputLimit = 1_000_000
@@ -206,7 +207,7 @@ func resultJob(dir, id string, now float64, opt ResultOptions) map[string]any {
 		}
 		if hostState == "UNCONFIRMED" {
 			m["message"] = "Host identity unconfirmed"
-			return finishResult(map[string]any{"jobId": m["jobId"], "state": m["state"], "message": m["message"]}, "jobId", "state", "message")
+			return finishResult(map[string]any{"jobId": m["jobId"], "state": m["state"], "message": m["message"], "next": waiter.JobNext(id)}, "jobId", "state", "message", "next")
 		}
 	}
 	if state == "SUCCEEDED" && !truthy(m["worktreePath"]) && !truthy(m["decisionRecorded"]) {
@@ -236,6 +237,10 @@ func resultJob(dir, id string, now float64, opt ResultOptions) map[string]any {
 	}
 	value := map[string]any{"jobId": m["jobId"], "state": m["state"]}
 	keys := []string{"jobId", "state"}
+	if state == "QUEUED" || state == "RUNNING" {
+		value["next"] = waiter.JobNext(id)
+		keys = append(keys, "next")
+	}
 	root := opt.StateRoot
 	if root == "" {
 		root = filepath.Dir(filepath.Dir(dir))
@@ -252,6 +257,9 @@ func resultJob(dir, id string, now float64, opt ResultOptions) map[string]any {
 	if validation != nil {
 		value["validation"] = validation
 		keys = append(keys, "validation")
+		if summary, ok := validation.(map[string]any); ok && addValidationWaiter(value, summary, id) {
+			keys = append(keys, "waiter", "next")
+		}
 	}
 	for _, key := range []string{"attemptedModels", "servedAgent", "servedModel"} {
 		if v, ok := m[key]; ok {

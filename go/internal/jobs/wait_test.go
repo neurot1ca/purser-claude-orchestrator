@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"os"
@@ -293,6 +294,44 @@ func TestWaitReportsStallOnce(t *testing.T) {
 	second := Wait(root, "stalled")
 	if second.ExitCode != 0 || len(second.Lines) != 1 || second.Lines[0] != "purser-wait stalled SUCCEEDED" {
 		t.Fatalf("second result = %#v", second)
+	}
+}
+
+func TestObserveJobPreservesObservationReceipts(t *testing.T) {
+	root := t.TempDir()
+	path := writeWaitJob(t, root, "stalled", map[string]any{
+		"errorCode": "STALLED", "stallDetectedAt": 1234.0,
+	})
+	first := ObserveJob(t.Context(), root, "stalled", 1)
+	if first.ExitCode != 4 || len(first.Lines) != 2 ||
+		!strings.Contains(first.Lines[1], "codex_wait") || readWaitFields(t, path)["waiterObservedStallAt"] != 1234.0 {
+		t.Fatalf("stall result=%v", first)
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_ = writeWaitRecord(path, "FAILED", 0, 1, time.Now().Add(time.Second))
+	}()
+	second := ObserveJob(t.Context(), root, "stalled", 1)
+	if second.ExitCode != 1 || second.Lines[0] != "purser-wait stalled FAILED" ||
+		readWaitFields(t, path)["waiterObservedTerminalState"] != "FAILED" {
+		t.Fatalf("terminal result=%v", second)
+	}
+}
+
+func TestObserveJobCancelsContendedObservationLock(t *testing.T) {
+	root := t.TempDir()
+	path := writeWaitJob(t, root, "done", map[string]any{"state": "SUCCEEDED"})
+	lock, err := AcquireOwnership(filepath.Dir(path), "done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	got := ObserveJob(ctx, root, "done", 50)
+	if time.Since(started) > time.Second || got.Lines[0] != "purser-wait done SUCCEEDED" {
+		t.Fatalf("contended observation = %v", got)
 	}
 }
 

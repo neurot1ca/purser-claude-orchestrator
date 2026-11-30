@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -633,14 +633,10 @@ func TestValidationPendingInstructionReferencesWaiter(t *testing.T) {
 	enqueueAppliedValidation(root, map[string]any{"jobId": record.JobID, "repoRoot": repo}, value)
 	command := stringValue(value["waiter"])
 	next := stringValue(value["next"])
-	if command == "" || strings.Contains(next, command) {
-		t.Fatalf("pending validation instruction duplicated waiter command: waiter=%q next=%q", command, next)
+	if want := fmt.Sprintf(`codex_wait with {"jobId":%q,"kind":"validation"}`, record.JobID); command != want {
+		t.Fatalf("pending validation waiter = %q, want %q", command, want)
 	}
-	want := "Run the waiter command in the background"
-	if runtime.GOOS == "windows" {
-		want += " (use the PowerShell tool on Windows)"
-	}
-	want += "; if it prints STILL_WAITING, run it again, otherwise use its final line to report host validation."
+	want := "Call the tool in waiter. Repeat on STILL_WAITING. Use its terminal result to report host validation."
 	if next != want {
 		t.Fatalf("pending validation next=%q, want %q", next, want)
 	}

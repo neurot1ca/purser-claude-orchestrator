@@ -424,7 +424,7 @@ func TestFollowupHintsTerminalPythonParity(t *testing.T) {
 		"liveness": map[string]any{"lastActivityAt": time.Now().Add(-125 * time.Second).Unix()}})
 	got := followupHints(root, project, session, "startup", "")
 	if !strings.Contains(strings.ToLower(got), "do not call codex_result") ||
-		!strings.Contains(got, "Restart ") || !strings.Contains(got, " wait "+id) ||
+		!strings.Contains(got, "Call codex_wait") || !strings.Contains(got, id) ||
 		!strings.Contains(got, fmt.Sprintf("%d minutes", 2)) {
 		t.Fatalf("stalled followup hint = %q", got)
 	}

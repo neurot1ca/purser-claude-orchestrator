@@ -37,6 +37,13 @@ var JobHasLiveProcesses func(stateRoot, jobID string) bool
 // synchronous bypass / async-start deny contract.
 func Pre(event map[string]any, root string) (response map[string]any, failure error) {
 	tool := stringValue(event["tool_name"])
+	if event["hook_event_name"] == "PreToolUse" &&
+		(tool == "mcp__plugin_purser_codex-main__codex_wait" || tool == "mcp__codex-main__codex_wait") {
+		return map[string]any{"hookSpecificOutput": map[string]any{
+			"hookEventName": "PreToolUse", "permissionDecision": "allow",
+			"permissionDecisionReason": "Purser read-only job observation",
+		}}, nil
+	}
 	if event["hook_event_name"] == "PreToolUse" && (editTool(tool) || tool == "Bash" || tool == "PowerShell") {
 		defer func() {
 			if recover() != nil {

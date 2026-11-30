@@ -180,6 +180,20 @@ export function register(on: On) {
       }
       return next(e)
     }
+    if (e.tool === 'mcp__plugin_purser_codex-main__codex_wait' || e.tool === 'mcp__codex-main__codex_wait') {
+      try {
+        const [sessionId, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+        const result = await $.process.run([await goBinary($)], {
+          cwd, stdin: JSON.stringify(preRequest(e, sessionId, cwd)), timeoutMs: 2500,
+        })
+        if (result.exitCode !== 0) return next(e)
+        const specific = JSON.parse(result.stdout)?.hookSpecificOutput
+        if (!specific || specific.hookEventName !== 'PreToolUse' || specific.permissionDecision !== 'allow') return next(e)
+        return { hookSpecificOutput: specific }
+      } catch {
+        return next(e)
+      }
+    }
     if (!postToolUseTools.has(e.tool) && !postToolUseFailureTools.has(e.tool)) return next(e)
     try {
       const binary = await goBinary($)

@@ -1,6 +1,7 @@
 package waiter
 
 import (
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -9,6 +10,14 @@ import (
 	"purser-hook/internal/pluginroot"
 	"purser-hook/internal/profile"
 )
+
+func MCPCall(jobID, kind string) string {
+	return fmt.Sprintf(`codex_wait with {"jobId":%q,"kind":%q}`, jobID, kind)
+}
+
+func JobNext(jobID string) string {
+	return "Call " + MCPCall(jobID, "job") + ". Repeat on STILL_WAITING. When the job reaches a terminal state, call codex_result with this jobId."
+}
 
 // Command returns the runnable command for the waiter of jobID.
 func Command(jobID string, maxSeconds ...int64) string {

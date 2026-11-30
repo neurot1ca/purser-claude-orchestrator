@@ -3,6 +3,9 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.259 — 2026-11-30
+- **Fixed:** Claude now waits for jobs and host validation through a Purser MCP tool instead of a shell command, so it no longer needs approval in the default permission mode or fails in headless runs.
+
 ## 0.1.258 — 2026-11-30
 - **Fixed:** Codex implementation jobs get a writable workspace sandbox when none is given, so they no longer fail read-only on a fresh Linux or macOS Codex setup.
 
