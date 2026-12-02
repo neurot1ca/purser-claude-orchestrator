@@ -17,6 +17,18 @@ func TestFreshSessionNudgeWorkClassModels(t *testing.T) {
 	}
 }
 
+func TestSessionGuidanceIncludesFreshSessionFallback(t *testing.T) {
+	const fallback = "If `start_session` is unavailable or refuses to start, continue here through `purser:dispatcher`; never ask the user to start it, and continue accepted plan milestones without asking unless a real product or text decision is needed."
+	for name, guidance := range map[string]string{
+		"routing": routingGuidance,
+		"fresh session nudge": freshSessionNudgeText,
+	} {
+		if !strings.Contains(guidance, fallback) {
+			t.Errorf("%s guidance does not contain the fresh-session fallback", name)
+		}
+	}
+}
+
 func TestPlanningHint(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -115,8 +115,8 @@ func TestSessionStartConfiguredCoderGuidance(t *testing.T) {
 			if strings.Count(got, routingGuidance) != 1 {
 				t.Fatalf("SessionStart context must include routing guidance once: %q", got)
 			}
-			if len([]byte(routingGuidance)) > 2*1024 {
-				t.Fatalf("SessionStart routing guidance exceeds 2 KiB UTF-8: %d", len([]byte(routingGuidance)))
+			if len([]byte(routingGuidance)) > 2304 {
+				t.Fatalf("SessionStart routing guidance exceeds 2.25 KiB UTF-8: %d", len([]byte(routingGuidance)))
 			}
 			for _, required := range []string{"No ToolSearch or Skill turn", "task, phase, and route are required", "bounded repo-relative `scope`", "For a delegated change, write the brief from the task text plus at most one locating search; do not read implementation code, try Edit/Write, or patch with Bash first, because the worker receives the code map and edits in its own worktree.", "basis=design:<choice>", "short user-language `label`", "route=operation runbooks (CI reruns, measurements, releases, tests)", "synchronous `codex` once directly without a dispatcher or fresh session", "focused validation", "only if guidance is missing or the case is exceptional", "older clients lacking loaded tools can use the Skill fallback"} {
 				if !strings.Contains(routingGuidance, required) {
