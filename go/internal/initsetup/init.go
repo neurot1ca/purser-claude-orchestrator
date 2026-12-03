@@ -32,6 +32,7 @@ import (
 type options struct {
 	detect, list, plan, apply, concise, trust, scaffold, jsonOutput                                   bool
 	coder, model, fallbackAgent, fallbackModel, mode, effort, reviewer, reviewerModel, reviewerEffort string
+	resolvedModel                                                                                     string
 	maintenance, mechanical, autoCompact, applyPermission                                             *bool
 }
 
@@ -203,12 +204,13 @@ func Run(stdout, stderr io.Writer, args []string) int {
 		return 1
 	}
 	configPath := filepath.Join(home, ".orchestrator", "config.toml")
+	auth := sync.OnceValues(openCodeAuthList)
 	if o.detect {
-		value, e := detect(home, root)
+		value, e := detect(home, root, auth)
 		if e != nil {
 			return printError(stderr, e)
 		}
-		compactDetection(value)
+		compactDetection(value, auth)
 		return writeIndented(stdout, value)
 	}
 	if o.list {
@@ -218,7 +220,7 @@ func Run(stdout, stderr io.Writer, args []string) int {
 		}
 		return writeIndented(stdout, value)
 	}
-	if err := validateSelection(o, home); err != nil {
+	if err := resolveSelection(&o, home, auth); err != nil {
 		return printError(stderr, err)
 	}
 	return setup(stdout, stderr, home, root, configPath, o)
@@ -291,7 +293,11 @@ func agent(name string) map[string]any {
 	return map[string]any{"available": true, "path": p, "version": version}
 }
 
-func detect(home, root string) (map[string]any, error) {
+func detect(home, root string, auth ...func() (string, error)) (map[string]any, error) {
+	readAuth := sync.OnceValues(openCodeAuthList)
+	if len(auth) > 0 {
+		readAuth = auth[0]
+	}
 	configPath := filepath.Join(home, ".orchestrator", "config.toml")
 	data, err := effectiveUserConfig(root, configPath)
 	if err != nil {
@@ -359,7 +365,12 @@ func detect(home, root string) (map[string]any, error) {
 			if name == "opencode" {
 				a["models"] = stringsFromModels(listing.models)
 				if len(listing.models) > 0 {
-					a["options"] = modelOptions(name, listing.models)
+					authOutput, authErr := readAuth()
+					priority := func(id string) int { return openCodeModelTier(id, authOutput, authErr) }
+					sort.SliceStable(listing.models, func(i, j int) bool {
+						return priority(asString(listing.models[i]["id"])) < priority(asString(listing.models[j]["id"]))
+					})
+					a["options"] = modelOptions(name, listing.models, priority)
 				} else {
 					a["reason"] = listing.reason
 				}
@@ -429,11 +440,20 @@ func detect(home, root string) (map[string]any, error) {
 
 const detectOptionLimit = 5
 
-func compactDetection(detected map[string]any) {
+func compactDetection(detected map[string]any, auth ...func() (string, error)) {
 	agents, _ := detected["agents"].(map[string]any)
-	for _, value := range agents {
+	for name, value := range agents {
 		if agent, ok := value.(map[string]any); ok {
-			compactAgentDetection(agent)
+			preferFirst := false
+			if name == "opencode" && len(auth) > 0 {
+				options, _ := agent["options"].([]any)
+				if len(options) > 0 {
+					authOutput, authErr := auth[0]()
+					first := options[0].(map[string]any)
+					preferFirst = openCodeModelTier(asString(first["label"]), authOutput, authErr) < 2
+				}
+			}
+			compactAgentDetection(agent, preferFirst)
 		}
 	}
 	if options, ok := detected["reviewer_options"].([]map[string]any); ok {
@@ -441,7 +461,7 @@ func compactDetection(detected map[string]any) {
 	}
 }
 
-func compactAgentDetection(agent map[string]any) {
+func compactAgentDetection(agent map[string]any, preferFirst ...bool) {
 	models, _ := agent["models"].([]any)
 	if values, ok := agent["models"].([]string); ok {
 		models = stringsToAny(values)
@@ -454,6 +474,10 @@ func compactAgentDetection(agent map[string]any) {
 	if len(options) > 0 {
 		agent["option_count"] = len(options)
 		selected := make([]any, 0, detectOptionLimit)
+		if len(preferFirst) > 0 && preferFirst[0] {
+			selected = append(selected, compactOption(options[0].(map[string]any)))
+			options = options[1:]
+		}
 		for _, option := range options {
 			m, _ := option.(map[string]any)
 			if m != nil && m["recommended"] == true {
@@ -934,6 +958,84 @@ func discoverModels(name string, providers map[string]map[string]map[string]any)
 	}
 	return discovered{models: items, source: source}
 }
+
+func openCodeAuthList() (string, error) {
+	prefix, err := jobs.ResolveAgentPrefix("opencode", nil)
+	if err != nil || len(prefix) == 0 {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	args := append(append([]string(nil), prefix[1:]...), "auth", "list")
+	cmd := proc.Hide(exec.CommandContext(ctx, prefix[0], args...))
+	proc.ConfigureNoWindow(cmd)
+	proc.ConfigureProcessTreeKill(cmd)
+	raw, err := cmd.Output()
+	return string(raw), err
+}
+
+func resolveOpenCodeModel(requested string, models []map[string]any, authOutput string, authErr error) string {
+	if requested == "" || strings.Contains(requested, "/") {
+		return requested
+	}
+	matches := func(tier func(string) bool) string {
+		ids := []string{}
+		for _, model := range models {
+			id := asString(model["id"])
+			if tier(id) && shortOpenCodeModelMatch(id, requested) {
+				ids = append(ids, id)
+			}
+		}
+		sort.Strings(ids)
+		if len(ids) == 0 {
+			return ""
+		}
+		return ids[0]
+	}
+	for tier := 0; tier < 2; tier++ {
+		if id := matches(func(id string) bool { return openCodeModelTier(id, authOutput, authErr) == tier }); id != "" {
+			return id
+		}
+	}
+	if id := matches(func(id string) bool { return strings.HasPrefix(id, "opencode/") && strings.HasSuffix(id, "-free") }); id != "" {
+		return id
+	}
+	return requested
+}
+
+func shortOpenCodeModelMatch(id, requested string) bool {
+	model := strings.TrimSuffix(id, "-free")
+	return model == requested || strings.HasSuffix(model, "-"+requested)
+}
+
+var ansiEscape = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+
+func authProviderListed(output, provider string) bool {
+	for _, line := range strings.Split(ansiEscape.ReplaceAllString(output, ""), "\n") {
+		line = strings.ToLower(strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "•●│┃└┌┘┐─ ")))
+		if provider == "opencode" && (strings.HasPrefix(line, "opencode-go") || strings.HasPrefix(line, "opencode go")) {
+			continue
+		}
+		for _, name := range map[string][]string{"opencode-go": {"opencode-go", "opencode go"}, "opencode": {"opencode", "opencode zen"}}[provider] {
+			if line == name || strings.HasPrefix(line, name+" ") || strings.HasPrefix(line, name+"\t") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func openCodeModelTier(id, authOutput string, authErr error) int {
+	if authErr == nil {
+		if strings.HasPrefix(id, "opencode-go/") && authProviderListed(authOutput, "opencode-go") {
+			return 0
+		}
+		if strings.HasPrefix(id, "opencode/") && !strings.HasSuffix(id, "-free") && authProviderListed(authOutput, "opencode") {
+			return 1
+		}
+	}
+	return 2
+}
 func modelFact(id string, efforts []string, providers map[string]map[string]map[string]any, source string) map[string]any {
 	var fam any
 	provider, bare, ok := strings.Cut(id, "/")
@@ -978,7 +1080,7 @@ func stringsFromModels(items []map[string]any) []any {
 	}
 	return out
 }
-func modelOptions(agent string, models []map[string]any) []any {
+func modelOptions(agent string, models []map[string]any, priority ...func(string) int) []any {
 	entries := []map[string]any{}
 	for _, m := range models {
 		entries = append(entries, m)
@@ -1014,6 +1116,13 @@ func modelOptions(agent string, models []map[string]any) []any {
 		}
 		out = append([]any{map[string]any{"label": "Free OpenCode models (Purser races them)", "models": free, "family": "opencode", "recommended": recommended}}, out...)
 	}
+	if len(priority) > 0 {
+		sort.SliceStable(out, func(i, j int) bool {
+			left := out[i].(map[string]any)["models"].([]string)
+			right := out[j].(map[string]any)["models"].([]string)
+			return priority[0](left[0]) < priority[0](right[0])
+		})
+	}
 	return out
 }
 func asString(v any) string { s, _ := v.(string); return s }
@@ -1032,7 +1141,13 @@ func vendorFamily(f string) string {
 	}
 	return f
 }
-func validateSelection(o options, home string) error {
+func validateSelection(o options, home string) error { return resolveSelection(&o, home) }
+
+func resolveSelection(o *options, home string, auth ...func() (string, error)) error {
+	readAuth := sync.OnceValues(openCodeAuthList)
+	if len(auth) > 0 {
+		readAuth = auth[0]
+	}
 	if o.mode == "balanced" && o.coder != "codex" {
 		return errors.New("balanced mode has no reviewed policy for this coder")
 	}
@@ -1051,6 +1166,14 @@ func validateSelection(o options, home string) error {
 			return fmt.Errorf("%s model listing unavailable: %s", o.coder, listing.reason)
 		}
 		want := o.model
+		if o.coder == "opencode" && want != "" && !strings.Contains(want, "/") {
+			authOutput, authErr := readAuth()
+			want = resolveOpenCodeModel(want, listing.models, authOutput, authErr)
+			if want != o.model {
+				o.resolvedModel = want
+			}
+			o.model = want
+		}
 		if o.mode == "maximum" {
 			want = "gpt-6-astra"
 		}
@@ -1119,13 +1242,23 @@ func validateSelection(o options, home string) error {
 			}
 		} else {
 			listing := discoverModels(o.reviewer, loadProviders(home))
-			if !reviewerModelListed(o.reviewer, listing.models, o.reviewerModel) {
+			want := o.reviewerModel
+			if o.reviewer == "opencode" && !strings.Contains(want, "/") {
+				authOutput, authErr := readAuth()
+				want = resolveOpenCodeModel(want, listing.models, authOutput, authErr)
+				if want != o.reviewerModel {
+					o.resolvedModel = want
+				}
+				o.reviewerModel = want
+			}
+			if !reviewerModelListed(o.reviewer, listing.models, want) {
 				return fmt.Errorf("selected Reviewer model is absent from %s models", o.reviewer)
 			}
 		}
 	}
 	return nil
 }
+
 func resolveProjectRoot(root string) (string, error) {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
@@ -1409,7 +1542,11 @@ func setup(out, errOut io.Writer, home, root, configPath string, o options) int 
 	globalChanged := !bytes.Equal(globalBefore, globalAfter)
 	offerDue := claimConcise(home, root)
 	if o.jsonOutput {
-		writeIndented(out, map[string]any{"status": "applied", "handoff": handoff, "concise_style_offer_due": offerDue, "skipped": skipped, "scope": "project", "roles_path": rolePath})
+		result := map[string]any{"status": "applied", "handoff": handoff, "concise_style_offer_due": offerDue, "skipped": skipped, "scope": "project", "roles_path": rolePath}
+		if o.resolvedModel != "" {
+			result["resolved_model"] = o.resolvedModel
+		}
+		writeIndented(out, result)
 		return reportOutput(errOut, checked, "writing output after applying changes")
 	}
 	for _, step := range skipped {

@@ -3,6 +3,10 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.264 — 2026-12-03
+
+- **Fixed:** Init resolves short OpenCode model names and orders OpenCode role options by subscription: OpenCode Go first, then paid OpenCode Zen, otherwise the free models.
+
 ## 0.1.263 — 2026-12-02
 - **Fixed:** When start_session is unavailable or refuses to start, Claude continues through the dispatcher and keeps going on accepted plan milestones instead of asking the user.
 
