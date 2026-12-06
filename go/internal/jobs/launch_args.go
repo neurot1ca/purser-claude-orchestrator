@@ -121,7 +121,9 @@ type LaunchArgs struct {
 	BaseInstructions      *string  `json:"base_instructions"`
 	CompactPrompt         *string  `json:"compact_prompt"`
 	ApprovalPolicy        *string  `json:"approval_policy"`
+	Consult               bool     `json:"-"`
 	Images                []string `json:"images"`
+	worktree              bool
 }
 
 func (a *LaunchArgs) UnmarshalJSON(data []byte) error {
@@ -356,6 +358,15 @@ func BuildCodexCommand(args LaunchArgs) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if args.worktree {
+		for _, arg := range prefix[1:] {
+			flag, _, _ := strings.Cut(arg, "=")
+			switch flag {
+			case "--dangerously-bypass-approvals-and-sandbox", "--yolo", "--add-dir":
+				return nil, fmt.Errorf("Codex worktree launch cannot use %s", flag)
+			}
+		}
+	}
 	configArgs, err := FlattenConfig(args.Config)
 	if err != nil {
 		return nil, err
@@ -385,6 +396,9 @@ func BuildCodexCommand(args LaunchArgs) ([]string, error) {
 			"features.computer_use=false",
 		)
 		configArgs = append(configArgs, codexMCPOverrides(prefix, args.Cwd)...)
+	}
+	if args.Consult {
+		configArgs = append(configArgs, "project_doc_max_bytes=0", "features.memories=false", "features.hooks=false")
 	}
 	command := append([]string{}, prefix...)
 	command = append(command, "exec")

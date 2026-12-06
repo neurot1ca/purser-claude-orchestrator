@@ -330,6 +330,10 @@ func preDecision(event map[string]any, runtimeRoot string, bypassMetadata map[st
 	if selection.Code == "THREAD_AGENT_MISMATCH" {
 		return denyPre(selection.Code, "thread belongs to a different coding agent; start a fresh thread."), nil
 	}
+	var quotaReset time.Time
+	if isStart && (reply || research || stringValue(config["coder_agent"]) != "codex") && reason(parsed) != "user_override" {
+		quotaReset = codexStartQuotaReset(quota, time.Now())
+	}
 	if !reply && !research && stringValue(config["coder_agent"]) == "codex" {
 		fallback := mapValue(config["fallback"])
 		if root == nil {
@@ -339,7 +343,8 @@ func preDecision(event map[string]any, runtimeRoot string, bypassMetadata map[st
 		if root != nil {
 			launchFailure = contextio.LastLaunchFailure(defaultPreStateRoot(runtimeRoot), projectKey(root))
 		}
-		decision := decideFallbackPre(parsed, stringValue(event["session_id"]), active, fallback, quota, launchFailure, time.Now())
+		decision := decideFallbackPre(parsed, stringValue(event["session_id"]), active, fallback, quota, launchFailure, time.Now(), isStart)
+		quotaReset = decision.QuotaReset
 		switch decision.Action {
 		case "deny":
 			return denyPre(decision.Code, strings.TrimPrefix(decision.Message, decision.Code+": ")), nil
@@ -360,6 +365,9 @@ func preDecision(event map[string]any, runtimeRoot string, bypassMetadata map[st
 				return nil, err
 			}
 			selection = SelectCoder(*parsed.Route, *route.Model, *route.Effort, reason(parsed), !reply, reply, config, input, live, active, nil, gearUp)
+			if isStart && decision.Action == "decline" && selection.Agent == "codex" {
+				quotaReset = codexStartQuotaReset(quota, time.Now())
+			}
 		case "question":
 			evidence := make(map[string]any, len(decision.Trigger)+2)
 			for key, value := range decision.Trigger {
@@ -468,6 +476,10 @@ func preDecision(event map[string]any, runtimeRoot string, bypassMetadata map[st
 	}
 	updated := RewriteInstructionInput(rewrite, pointerValue(parsed.Phase), !reply, selection.Agent, prof.FullSuiteRequired)
 	delete(updated, "label")
+	delete(updated, "quotaResetAt")
+	if isStart && selection.Agent == "codex" && !quotaReset.IsZero() {
+		updated["quotaResetAt"] = quotaReset.Format(time.RFC3339Nano)
+	}
 	if selection.Agent != stringValue(config["coder_agent"]) && selection.Agent != "" {
 		updated["agent"] = selection.Agent
 	}
@@ -518,7 +530,9 @@ func preDecision(event map[string]any, runtimeRoot string, bypassMetadata map[st
 	var worktreeReplyPath *string
 	if isStart && mode == "reply" && pointerValue(parsed.Phase) == "implementation" {
 		if path := preThreadWorktreePath(runtimeRoot, input["threadId"]); path != "" {
-			worktreeReplyPath = &path
+			if info, err := os.Stat(path); err == nil && info.IsDir() {
+				worktreeReplyPath = &path
+			}
 		}
 	}
 	worktreeReply := worktreeReplyPath != nil
@@ -728,7 +742,7 @@ func persistPreSuccess(event map[string]any, runtimeRoot string, repository *str
 		FallbackFamily: fallbackFamily, Scope: parsed.Scope, Prompt: stringValue(updated["prompt"]), WorktreeReplyPath: worktreeReplyPath,
 		TaskObjective: objective, AcceptanceCriteria: criteria, TaskContractGrounded: grounded,
 		TaskType: taskType, SuspectedRouteMismatch: suspected, HasCodeMap: strings.Contains(stringValue(updated["prompt"]), "CODE_MAP="),
-		Worktree: worktreeStart || worktreeReply,
+		Worktree: worktreeStart || isStart && updated["mode"] == "reply" && phase == "implementation",
 		Reason:   reason, ETAMinutes: pendingETA, ReplyCall: reply, Repository: repository,
 		ReasonSource: reasonSource, PreviousRoute: previousRoute, NewRoute: newRoute, RouteAdjustmentReason: routeAdjustmentReason,
 		ManifestBudgetSeconds: numberValue(config["manifest_budget_seconds"]), LiveThread: live,
@@ -793,6 +807,12 @@ func persistPreSuccess(event map[string]any, runtimeRoot string, repository *str
 			leaseScope = []string{}
 		}
 		timeout := numberValue(updated["timeoutSeconds"])
+		if reset, err := time.Parse(time.RFC3339Nano, stringValue(updated["quotaResetAt"])); err == nil {
+			if timeout <= 0 {
+				timeout = 24 * 60 * 60
+			}
+			timeout += max(0, time.Until(reset.Add(contextio.CodexQuotaResetMargin)).Seconds())
+		}
 		admitted := AdmitPending(PendingAdmission{RuntimeRoot: runtimeRoot, ProjectKey: project, OwnerKey: owner,
 			TaskID: taskID, Pending: pending, Session: session, PendingPath: path, Scope: leaseScope, JobID: jobID,
 			TimeoutSeconds: timeout, Now: float64(time.Now().UnixNano()) / 1e9,

@@ -90,14 +90,18 @@ func waitJob(ctx context.Context, stateRoot, jobID string, readOnly bool, maxSec
 		if ok && (waitTerminal[state] || readOnly && state == "EXPIRED") {
 			return reportWaitRecord(ctx, dir, jobID, job)
 		}
-		if !readOnly && state == "RUNNING" && !recoveryAttempted {
+		quotaQueued := state == "QUEUED" && values["notBefore"] != nil
+		if !readOnly && (state == "RUNNING" || quotaQueued) && !recoveryAttempted {
 			pid, pidOK := recoveryInteger(job, "hostPid")
 			created, createdOK := recoveryInteger(job, "hostCreatedAt")
-			if pidOK && pid > 0 && int64(int(pid)) == pid && createdOK &&
+			now := float64(waitNow().UnixNano()) / 1e9
+			noQuotaHost := quotaQueued && !truthy(values["hostPid"]) &&
+				now-numberOr(values["quotaHostLaunchAt"], numberOr(values["acceptedAt"], 0)) >= hostAcknowledgementTimeout.Seconds()
+			if noQuotaHost || pidOK && pid > 0 && int64(int(pid)) == pid && createdOK &&
 				(runtime.GOOS != "windows" || truthy(values["hostContained"])) && created >= 0 &&
 				recoveryProcessState(int(pid), uint64(created)) == "DEAD" {
 				recoveryAttempted = true
-				_ = RecoverJob(stateRoot, jobID, float64(time.Now().UnixNano())/1e9, RecoverOptions{})
+				_ = RecoverJob(stateRoot, jobID, now, RecoverOptions{})
 				continue
 			}
 		}
@@ -124,7 +128,11 @@ func waitJob(ctx context.Context, stateRoot, jobID string, readOnly bool, maxSec
 		}
 		remainingSeconds = deadline - float64(waitNow().UnixNano())/1e9
 		remainingWaitSeconds = float64(maxWaitSeconds) - waitNow().Sub(started).Seconds()
-		pause := math.Min(0.1, math.Min(remainingSeconds, remainingWaitSeconds))
+		interval := 0.1
+		if quotaQueued {
+			interval = 1
+		}
+		pause := math.Min(interval, math.Min(remainingSeconds, remainingWaitSeconds))
 		if pause > 0 {
 			duration := time.Duration(pause * float64(time.Second))
 			if readOnly {

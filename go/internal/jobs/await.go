@@ -39,10 +39,16 @@ func awaitHost(stateRoot, jobID string, timeout time.Duration) map[string]any {
 				hostAlive = pidOK && pid > 0 && createdOK && contained &&
 					recoveryProcessState(int(pid), uint64(created)) == "ALIVE"
 			}
-			if state == "QUEUED" && job["leaseQueued"] == true && acknowledged || state == "RUNNING" && (hostAlive || acknowledged) {
-				return finishResult(map[string]any{"jobId": job["jobId"], "state": state,
-					"acceptedAt": job["acceptedAt"], "deadlineAt": job["deadlineAt"]},
-					"jobId", "state", "acceptedAt", "deadlineAt")
+			quotaQueued := state == "QUEUED" && job["notBefore"] != nil
+			if state == "QUEUED" && (job["leaseQueued"] == true || quotaQueued) && acknowledged || state == "RUNNING" && (hostAlive || acknowledged) {
+				value := map[string]any{"jobId": job["jobId"], "state": state,
+					"acceptedAt": job["acceptedAt"], "deadlineAt": job["deadlineAt"]}
+				if quotaQueued {
+					value["quotaResetAt"] = job["quotaResetAt"]
+					value["message"] = job["message"]
+					return finishResult(value, "jobId", "state", "acceptedAt", "deadlineAt", "quotaResetAt", "message")
+				}
+				return finishResult(value, "jobId", "state", "acceptedAt", "deadlineAt")
 			}
 			if terminalJobs[state] {
 				return finishResult(map[string]any{"jobId": job["jobId"], "acceptedAt": job["acceptedAt"],

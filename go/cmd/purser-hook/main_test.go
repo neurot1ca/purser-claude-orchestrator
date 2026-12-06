@@ -109,6 +109,25 @@ func TestMaintenanceAdmissionCancelsJobAppearingAfterDispatchError(t *testing.T)
 	}
 }
 
+func TestMaintenanceStartPreservesAdmissionDenialReason(t *testing.T) {
+	oldHook := maintenanceStartHook
+	t.Cleanup(func() { maintenanceStartHook = oldHook })
+	root, state := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "source.go"), []byte("package fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reason := "orchestrator config path is unavailable"
+	maintenanceStartHook = func(context.Context, string, map[string]any) (map[string]any, error) {
+		return map[string]any{"hookSpecificOutput": map[string]any{"permissionDecision": "deny", "permissionDecisionReason": reason}}, nil
+	}
+	_, err := (maintenanceJobs{}).Start(context.Background(), state, map[string]any{
+		"worktree": true, "cwd": root, "call": "fixture", "prompt": "write tests",
+	})
+	if err == nil || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("admission error = %v, want underlying reason %q", err, reason)
+	}
+}
+
 func TestCleanupLaunchRefusesTestBinary(t *testing.T) {
 	oldLaunch := launchPrivateChild
 	launches := 0

@@ -95,7 +95,33 @@ func wakeMaintenanceReport(repository string) {
 	if err != nil {
 		return
 	}
+	pluginRoot := pluginroot.Root()
+	if pluginRoot == "" {
+		return
+	}
+	pluginRoot, err = filepath.Abs(pluginRoot)
+	if err != nil {
+		return
+	}
+	pluginRoot, err = filepath.EvalSymlinks(pluginRoot)
+	if err != nil {
+		return
+	}
+	if _, err = os.Stat(filepath.Join(pluginRoot, ".claude", "hooks", "orchestrator", "config.json")); err != nil {
+		return
+	}
 	env := os.Environ()
+	rootSet := false
+	for i, value := range env {
+		key, _, ok := strings.Cut(value, "=")
+		if ok && strings.EqualFold(key, "CLAUDE_PLUGIN_ROOT") {
+			env[i] = "CLAUDE_PLUGIN_ROOT=" + pluginRoot
+			rootSet = true
+		}
+	}
+	if !rootSet {
+		env = append(env, "CLAUDE_PLUGIN_ROOT="+pluginRoot)
+	}
 	args := []string{executable, "maintenance", "check", "--repo", root}
 	_ = startSessionMaintenance(args, env, "")
 }

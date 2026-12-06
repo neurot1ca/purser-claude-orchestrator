@@ -121,11 +121,15 @@ export function renderJobBoard(files: BoardFiles, now = Date.now() / 1000, windo
     if (['applied', 'n/a', 'no change'].includes(apply)) return 'done'
     return job.acceptance ? 'accepted' : 'review'
   }
-  const counts = { coding: 0, queued: 0, fetching: 0, review: 0, accepted: 0, done: 0, failed: 0, cancelled: 0 }
+  const counts = { coding: 0, running: 0, queued: 0, fetching: 0, review: 0, accepted: 0, done: 0, failed: 0, cancelled: 0 }
   let nearestEta: number | undefined
   let quietSeconds = 0
   for (const { job, index } of visible) {
-    if (job.state === 'RUNNING' || job.state === 'UNKNOWN_OR_IN_PROGRESS') {
+    if (index.route === 'consult') {
+      if (job.state === 'SUCCEEDED' && index.stage !== 'FAILED' && index.terminal_failure !== true) counts.done++
+      else if (['FAILED', 'TIMED_OUT', 'CANCELLED'].includes(job.state) || index.stage === 'FAILED' || index.terminal_failure === true) counts.failed++
+      else counts.running++
+    } else if (job.state === 'RUNNING' || job.state === 'UNKNOWN_OR_IN_PROGRESS') {
       counts.coding++
       const started = finiteTime(job.startedAt) ? job.startedAt : job.acceptedAt
       const expected = Number.isInteger(job.etaMinutes) ? job.etaMinutes : routeMinutes[job.route]
@@ -152,6 +156,7 @@ export function renderJobBoard(files: BoardFiles, now = Date.now() / 1000, windo
     firstCount = false
   }
   addCount(counts.coding, '●', 'coding', 'cyan')
+  addCount(counts.running, '●', 'running', 'cyan')
   addCount(counts.queued, '◌', 'queued', 'yellow')
   addCount(counts.fetching, '◐', 'fetching result', 'cyan')
   addCount(counts.review, '◑', 'in review', 'magenta')
@@ -165,15 +170,22 @@ export function renderJobBoard(files: BoardFiles, now = Date.now() / 1000, windo
 
   const rows = visible.map(({ job, index }) => {
     const raw = job.state
+    const consult = index.route === 'consult'
     const bundle = files.bundles?.[index.call_key] ?? {}
     const apply = applyOf(job, bundle)
-    let state = ({ QUEUED: 'queued', RUNNING: 'coding', SUCCEEDED: 'done', FAILED: 'failed',
+    let state = consult
+      ? raw === 'SUCCEEDED' && index.stage !== 'FAILED' && index.terminal_failure !== true ? 'done'
+        : ['FAILED', 'TIMED_OUT', 'CANCELLED'].includes(raw) || index.stage === 'FAILED' || index.terminal_failure === true ? 'failed' : 'running'
+      : ({ QUEUED: 'queued', RUNNING: 'coding', SUCCEEDED: 'done', FAILED: 'failed',
       TIMED_OUT: 'failed', CANCELLED: 'cancelled', UNKNOWN_OR_IN_PROGRESS: 'coding' } as Record<string, string>)[raw] ?? 'failed'
-    const stage = stageOf(job, bundle, apply)
-    state = ({ fetching: 'coded · fetching result', review: 'in review', accepted: 'accepted', done: 'done' } as Record<string, string>)[stage ?? ''] ?? state
-    if (raw === 'QUEUED' && queuedBehind.has(job.jobId)) state = `queued behind ${queuedBehind.get(job.jobId)}`
-    if (raw === 'RUNNING' && job.errorCode === 'STALLED') state = 'stalled'
-    if (raw === 'RUNNING') {
+    const stage = consult ? undefined : stageOf(job, bundle, apply)
+    if (!consult) state = ({ fetching: 'coded · fetching result', review: 'in review', accepted: 'accepted', done: 'done' } as Record<string, string>)[stage ?? ''] ?? state
+    if (!consult && raw === 'QUEUED' && queuedBehind.has(job.jobId)) state = `queued behind ${queuedBehind.get(job.jobId)}`
+    if (!consult && raw === 'QUEUED' && job.notBefore && typeof job.quotaResetAt === 'string') {
+      state += ` · Codex quota reset ${clean(job.quotaResetAt)}`
+    }
+    if (!consult && raw === 'RUNNING' && job.errorCode === 'STALLED') state = 'stalled'
+    if (!consult && raw === 'RUNNING') {
       const lastActivity = [job.liveness?.lastActivityAt, job.lastActivityAt, job.liveness?.checkpointAt, job.checkpointAt]
         .find(finiteTime)
       if (finiteTime(lastActivity)) {
@@ -182,16 +194,16 @@ export function renderJobBoard(files: BoardFiles, now = Date.now() / 1000, windo
       }
     }
 
-    let review = '—'
-    if (bundle.reviewer1_result) review = bundle.reviewer1_result === 'REVIEWER1_UNAVAILABLE' ? 'failed' : 'reviewed'
-    else if (bundle.reviewer1_skipped_reason) review = bundle.reviewer1_skipped_reason === 'REVIEWER1_UNAVAILABLE' ? 'failed' : 'skipped'
-    else if (['operation', 'plan'].includes(job.phase ?? bundle.phase)) review = 'skipped'
-    else if (['FULL', 'AUDIT'].includes(bundle.claude_review_mode) || ['FAILED', 'TIMED_OUT'].includes(raw)) review = 'failed'
+    let review = consult ? 'skipped' : '—'
+    if (!consult && bundle.reviewer1_result) review = bundle.reviewer1_result === 'REVIEWER1_UNAVAILABLE' ? 'failed' : 'reviewed'
+    else if (!consult && bundle.reviewer1_skipped_reason) review = bundle.reviewer1_skipped_reason === 'REVIEWER1_UNAVAILABLE' ? 'failed' : 'skipped'
+    else if (!consult && ['operation', 'plan'].includes(job.phase ?? bundle.phase)) review = 'skipped'
+    else if (!consult && (['FULL', 'AUDIT'].includes(bundle.claude_review_mode) || ['FAILED', 'TIMED_OUT'].includes(raw))) review = 'failed'
 
     let eta = '—'
-    if (raw === 'QUEUED' && finiteTime(job.acceptedAt)) {
+    if (!consult && raw === 'QUEUED' && finiteTime(job.acceptedAt)) {
       eta = `waited ${duration(now - job.acceptedAt)}`
-    } else if (raw === 'RUNNING') {
+    } else if (!consult && raw === 'RUNNING') {
       const started = finiteTime(job.startedAt) ? job.startedAt : job.acceptedAt
       if (finiteTime(started)) {
         const elapsed = Math.max(0, now - started)
@@ -203,7 +215,7 @@ export function renderJobBoard(files: BoardFiles, now = Date.now() / 1000, windo
     }
     const model = typeof job.model === 'string' && typeof job.effort === 'string'
       ? `${clean(job.model)} (${clean(job.effort)})` : '—'
-    const line = `| ${clean(job.label)} | ${model} | ${state} | ${eta} | ${review} | ${apply} |`
+    const line = `| ${clean(job.label)} | ${model} | ${state} | ${eta} | ${review} | ${consult ? 'n/a' : apply} |`
     const timestamp = raw === 'QUEUED' || raw === 'RUNNING' ? job.acceptedAt :
       job.applyState === 'applied' && finiteTime(job.appliedAt) ? job.appliedAt : job.finishedAt
     // Coding and post-coding stages lead, queued jobs follow, finished jobs last.
@@ -245,9 +257,8 @@ async function readBoard($: EngineInterface, cwd: string): Promise<JobBoard | un
   ])
   const runtime = stateRoot({ purserState, claudeConfig, home })
   if (!runtime) throw new Error('home directory unavailable')
-  const key = await projectKeyForCwd($, cwd)
-  if (!key) return undefined
-  const claude = await readClaudeWork($, runtime, key, os === 'Windows_NT')
+  const [key, sessionId] = await Promise.all([projectKeyForCwd($, cwd), $.session.id().catch(() => undefined)])
+  const claude = key ? await readClaudeWork($, runtime, key, os === 'Windows_NT') : []
   let entries
   try { entries = await $.fs.list(`${runtime}/async_jobs`) }
   catch (error) {
@@ -265,7 +276,7 @@ async function readBoard($: EngineInterface, cwd: string): Promise<JobBoard | un
     if (entry.kind !== 'file' || !/^[0-9a-f]{64}\.json$/.test(entry.name)) continue
     try {
       const index = JSON.parse(await $.fs.read(`${runtime}/async_jobs/${entry.name}`))
-      if (index?.project_key !== key || typeof index.jobId !== 'string' || !/^[0-9a-f]{64}$/.test(index.jobId)) continue
+      if (((!sessionId || index?.session_id !== sessionId) && (!key || index?.project_key !== key)) || typeof index.jobId !== 'string' || !/^[0-9a-f]{64}$/.test(index.jobId)) continue
       const job = JSON.parse(await $.fs.read(`${runtime}/codex_exec_mcp/jobs/${index.jobId}.json`))
       if (job?.jobId !== index.jobId || job.call !== index.call) continue
       indexes.push(index)
@@ -273,7 +284,7 @@ async function readBoard($: EngineInterface, cwd: string): Promise<JobBoard | un
     } catch { /* One missing or malformed record does not hide the other jobs. */ }
   }
   let leases: Job | undefined
-  try { leases = JSON.parse(await $.fs.read(`${runtime}/projects/${key}/scope_leases.json`)) }
+  if (key) try { leases = JSON.parse(await $.fs.read(`${runtime}/projects/${key}/scope_leases.json`)) }
   catch { /* Queued jobs remain visible without lease details. */ }
   const bundles: Record<string, Job> = {}
   for (const index of indexes) {

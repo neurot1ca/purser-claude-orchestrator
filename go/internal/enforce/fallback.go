@@ -8,24 +8,45 @@ import (
 	"strings"
 	"time"
 
+	"purser-hook/internal/contextio"
 	"purser-hook/internal/policy"
 )
 
 // fallbackPreDecision mirrors the fallback and low-quota entry in codex.py Pre.
 // State persistence and question delivery remain owned by contextio.
 type fallbackPreDecision struct {
-	Action   string         `json:"action"`
-	Code     string         `json:"code"`
-	Message  string         `json:"message"`
-	Question string         `json:"question"`
-	Kind     string         `json:"kind"`
-	Trigger  map[string]any `json:"-"`
+	Action     string         `json:"action"`
+	Code       string         `json:"code"`
+	Message    string         `json:"message"`
+	Question   string         `json:"question"`
+	Kind       string         `json:"kind"`
+	Trigger    map[string]any `json:"-"`
+	QuotaReset time.Time      `json:"-"`
+}
+
+func codexStartQuotaReset(quota map[string]any, now time.Time) time.Time {
+	reset := contextio.CodexQuotaReset(quota, "5h", now)
+	weekly, validWeekly := fallbackNumber(quota["7d_used_pct"])
+	if quotaNumber(quota["5h_used_pct"]) >= 95 && !reset.IsZero() &&
+		reset.Sub(now) <= contextio.CodexQuotaWaitLimit &&
+		validWeekly && weekly >= 0 && weekly < 90 {
+		return reset
+	}
+	return time.Time{}
 }
 
 func decideFallbackPre(parsed policy.OrchParseResult, session string, active map[string]any,
-	fallback map[string]any, quota, launchFailure map[string]any, now time.Time) fallbackPreDecision {
+	fallback map[string]any, quota, launchFailure map[string]any, now time.Time, deferQuota bool) fallbackPreDecision {
 	evidence, _ := active["triggering_evidence"].(map[string]any)
 	consent := evidence != nil && hasKey(evidence, "question_session")
+	if deferQuota && !consent && (active == nil || active["active_coder"] == "primary") {
+		if reset := codexStartQuotaReset(quota, now); !reset.IsZero() {
+			if reason(parsed) == "user_override" {
+				reset = time.Time{}
+			}
+			return fallbackPreDecision{Action: "continue", QuotaReset: reset}
+		}
+	}
 	model := ""
 	if fallback != nil {
 		model, _ = fallback["model"].(string)
@@ -45,7 +66,7 @@ func decideFallbackPre(parsed policy.OrchParseResult, session string, active map
 			return denyFallback("FALLBACK_CONSENT_REQUIRED", "Wait for the fallback question to be shown and answered before dispatch.")
 		}
 		var trigger map[string]any
-		if parsed.Phase != nil && *parsed.Phase == "implementation" && quotaNumber(quota["5h_used_pct"]) >= 95 && stringValue(quota["5h_resets_at"]) != "" {
+		if (!deferQuota || reason(parsed) != "user_override") && parsed.Phase != nil && *parsed.Phase == "implementation" && quotaNumber(quota["5h_used_pct"]) >= 95 && stringValue(quota["5h_resets_at"]) != "" {
 			trigger = map[string]any{"type": "QUOTA", "trigger_id": quota["5h_resets_at"]}
 		}
 		if trigger == nil {

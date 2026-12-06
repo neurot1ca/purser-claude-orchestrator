@@ -7,7 +7,16 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
+
+var consultStarter func(session, cwd, question string) (string, error)
+
+// SetConsultStarter wires the hook-owned consult launch without coupling prompt parsing to its host.
+func SetConsultStarter(start func(session, cwd, question string) (string, error)) {
+	consultStarter = start
+}
 
 var planningWord = regexp.MustCompile(`(?i)\b(?:plans?|planning|planned|planla\w*|planı\w*|planın\w*|plan[ıiuü]\w*)\b`)
 var planToken = regexp.MustCompile(`(?i)/purser:plan\b`)
@@ -21,6 +30,21 @@ const freshSessionNudgeText = "Purser: long session. If the start_session tool i
 func UserPromptSubmit(event map[string]any, processStart time.Time) []byte {
 	recordPromptTurn(event, processStart)
 	repository := projectRoot(event)
+	consultContext := ""
+	if question, matched := consultQuestion(event["prompt"]); matched {
+		if strings.TrimSpace(question) == "" {
+			consultContext = "Usage: /purser:consult <question>"
+		} else if consultStarter == nil {
+			consultContext = "Consult unavailable: no consult starter is wired."
+		} else {
+			receipt, err := consultStarter(str(event["session_id"]), repository, question)
+			if err != nil {
+				consultContext = "Consult could not start: " + err.Error()
+			} else {
+				consultContext = "Consult started (" + receipt + "). The full answer will be linked when ready. Do not answer, research, or summarize the question yourself; acknowledge the consult in one line only."
+			}
+		}
+	}
 	key := ""
 	statePath := ""
 	language := ""
@@ -52,6 +76,7 @@ func UserPromptSubmit(event map[string]any, processStart time.Time) []byte {
 			}
 			nudge := freshSessionNudge(records, statePath, session)
 			retry := promptRetryContext(statePath, session)
+			consult := consultNotices(stateRoot(), key, session, "")
 			planPointer := deliverPlanPointer(repository, statePath, session, false)
 			languageLine, injectPlan := contextInjections(statePath, session, language, planningHint(event["prompt"]), true)
 			planLine := ""
@@ -60,7 +85,7 @@ func UserPromptSubmit(event map[string]any, processStart time.Time) []byte {
 			}
 			state := readAdvisorState(statePath, session)
 			lifecycle := lifecycleGuidance(state)
-			additional := joinContext(languageLine, advice, retry, planLine, lifecycle, planPointer, nudge)
+			additional := joinContext(languageLine, advice, retry, planLine, lifecycle, planPointer, nudge, consult, consultContext)
 			if additional == "" {
 				return nil
 			}
@@ -72,15 +97,32 @@ func UserPromptSubmit(event map[string]any, processStart time.Time) []byte {
 		}
 	}
 	languageLine := languageInstruction(language)
+	consult := ""
+	if repository != "" {
+		consult = consultNotices(stateRoot(), repositoryProjectKey(repository), str(event["session_id"]), "")
+	}
 	planLine := ""
 	if planningHint(event["prompt"]) {
 		planLine = planningHintText
 	}
-	additional := joinContext(languageLine, planLine)
+	additional := joinContext(languageLine, planLine, consult, consultContext)
 	if additional == "" {
 		return nil
 	}
 	return []byte(`{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ` + jsonString(additional) + `}}`)
+}
+
+func consultQuestion(value any) (string, bool) {
+	prompt, ok := value.(string)
+	const command = "/purser:consult"
+	if !ok || !strings.HasPrefix(prompt, command) || len(prompt) == len(command) {
+		return "", ok && prompt == command
+	}
+	separator, size := utf8.DecodeRuneInString(prompt[len(command):])
+	if !unicode.IsSpace(separator) {
+		return "", false
+	}
+	return prompt[len(command)+size:], true
 }
 
 func freshSessionNudge(records []map[string]any, statePath, session string) (result string) {

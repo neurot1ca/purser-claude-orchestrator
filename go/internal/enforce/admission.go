@@ -66,10 +66,14 @@ func AdmitPending(in PendingAdmission) AdmissionResult {
 		if ReleaseHandAppliedBlockers != nil {
 			ReleaseHandAppliedBlockers(in.RuntimeRoot, projectRoot, in.Scope)
 		}
-		admitted := lease.New(projectRoot).Acquire(in.OwnerKey, in.TaskID, in.Scope, lease.AcquireOptions{
-			JobID: in.JobID, TimeoutSeconds: in.TimeoutSeconds, ReadOnly: in.ReadOnly,
-			AllowOverlap: in.AllowOverlap, HotPathQueue: in.HotPathQueue,
-		}, in.Now)
+		quotaWait := stringValue(mapValue(in.Pending["async_updated_input"])["quotaResetAt"]) != ""
+		admitted := lease.AdmissionResult{Status: "OK", Code: "LEASE_QUEUED"}
+		if !quotaWait {
+			admitted = lease.New(projectRoot).Acquire(in.OwnerKey, in.TaskID, in.Scope, lease.AcquireOptions{
+				JobID: in.JobID, TimeoutSeconds: in.TimeoutSeconds, ReadOnly: in.ReadOnly,
+				AllowOverlap: in.AllowOverlap, HotPathQueue: in.HotPathQueue,
+			}, in.Now)
+		}
 		result.Status, result.Code = admitted.Status, admitted.Code
 		result.TaskID = admitted.TaskID
 		if in.OnAdmission != nil {
@@ -78,7 +82,7 @@ func AdmitPending(in PendingAdmission) AdmissionResult {
 		if admitted.Status != "OK" {
 			return result
 		}
-		leased = true
+		leased = !quotaWait
 		in.Pending["lease_owner"] = in.OwnerKey
 		if err := afterPreLease(); err != nil {
 			_ = lease.New(projectRoot).Release(in.OwnerKey, in.Now)

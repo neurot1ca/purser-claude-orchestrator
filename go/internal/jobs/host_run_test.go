@@ -140,6 +140,15 @@ func TestHostFakeWorker(t *testing.T) {
 	_, _ = os.Stdout.WriteString("{\"type\": \"turn.completed\"}\r\n")
 	result := []byte("fake answer")
 	if mode == "edit" {
+		if capture := os.Getenv("PURSER_HOST_FAKE_STDIN_CAPTURE"); capture != "" {
+			prompt, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(capture, prompt, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := os.WriteFile("reply.txt", []byte("reply edit"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -959,13 +968,15 @@ func TestRunHostReplyUsesRecordedRepositoryAfterMainAdvances(t *testing.T) {
 		"name": "codex-reply", "agent": "codex", "args": map[string]any{"prompt": "continue", "threadId": "reply-thread"},
 	})
 	t.Setenv("PURSER_HOST_FAKE_WORKER", "1")
-	t.Setenv("PURSER_HOST_FAKE_MODE", "")
+	t.Setenv("PURSER_HOST_FAKE_MODE", "stdin")
+	capture := filepath.Join(root, "prompt")
+	t.Setenv("PURSER_HOST_FAKE_STDIN_CAPTURE", capture)
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	options := HostOptions{WorkerCommand: func(args LaunchArgs) ([]string, error) {
-		if filepath.Clean(args.Cwd) != filepath.Clean(worktree) {
+		if !sameWorktree(args.Cwd, worktree) {
 			t.Errorf("reply cwd = %q, want existing worktree %q", args.Cwd, worktree)
 		}
 		return []string{executable, "-test.run=TestHostFakeWorker", "--", args.OutputPath}, nil
@@ -978,6 +989,9 @@ func TestRunHostReplyUsesRecordedRepositoryAfterMainAdvances(t *testing.T) {
 	got.Get("state", &state)
 	if state != "SUCCEEDED" {
 		t.Fatalf("reply state = %s, want SUCCEEDED", state)
+	}
+	if prompt, err := os.ReadFile(capture); err != nil || !strings.HasPrefix(string(prompt), "continue") {
+		t.Fatalf("same-worktree reply prompt = %q, %v", prompt, err)
 	}
 }
 
@@ -1187,6 +1201,8 @@ func TestReplyAfterCompletedRetirementStaysIsolated(t *testing.T) {
 			dir := filepath.Join(state, "codex_exec_mcp", "jobs")
 			t.Setenv("PURSER_HOST_FAKE_WORKER", "1")
 			t.Setenv("PURSER_HOST_FAKE_MODE", "edit")
+			capture := filepath.Join(state, "prompt")
+			t.Setenv("PURSER_HOST_FAKE_STDIN_CAPTURE", capture)
 			executable, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
@@ -1234,6 +1250,12 @@ func TestReplyAfterCompletedRetirementStaysIsolated(t *testing.T) {
 				}
 				if edited, err := os.ReadFile(filepath.Join(nonemptyString(job["worktreePath"]), "reply.txt")); err != nil || string(edited) != "reply edit" {
 					t.Fatalf("worker edit = %q, %v", edited, err)
+				}
+				prompt, err := os.ReadFile(capture)
+				cwd := nonemptyString(job["worktreePath"])
+				want := fmt.Sprintf("Your working directory is now %s. Any previous worktree is no longer available for this job, so edit files only inside the current working directory.\n\ncontinue", cwd)
+				if err != nil || !strings.HasPrefix(string(prompt), want) {
+					t.Fatalf("retired-worktree reply prompt = %q, %v", prompt, err)
 				}
 			}
 			if host, err := os.ReadFile(filepath.Join(repo, "reply.txt")); err != nil || string(host) != "host advanced" {
@@ -1496,6 +1518,24 @@ func TestPathWithinDifferentWindowsVolumes(t *testing.T) {
 	t.Skip("no second existing volume")
 }
 
+func TestConfigureCodexWorktreeSandboxRejectsCheckoutAlias(t *testing.T) {
+	root := jobsScratchDir(t, "sandbox-alias-")
+	repo := filepath.Join(root, "checkout")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if os.PathSeparator == '\\' {
+		alias = `\\?\` + strings.ToUpper(repo)
+	} else if err := os.Symlink(repo, alias); err != nil {
+		t.Fatal(err)
+	}
+	args := LaunchArgs{Cwd: alias}
+	if err := configureCodexGoCache(&args, nil, root, filepath.Join(root, "tmp"), []any{alias}, false, repo); err == nil {
+		t.Fatalf("accepted checkout alias %q as the writable worktree", alias)
+	}
+}
+
 func TestResearchScratchAndSandboxStayOutsideRepository(t *testing.T) {
 	isolateHostUserConfigDir(t)
 	t.Setenv("GOCACHE", "")
@@ -1689,14 +1729,15 @@ func TestHostAddsSharedGoCacheForWorkspaceWrite(t *testing.T) {
 	deadline := float64(time.Now().Add(time.Minute).UnixNano()) / 1e9
 	writeHostTestJSON(t, filepath.Join(dir, hostTestID+".json"), map[string]any{
 		"jobId": hostTestID, "state": "QUEUED", "generation": 1, "ownershipToken": "owner",
-		"signalToken": "signal", "deadlineAt": deadline, "worktreePath": worktree, "repoRoot": worktree,
+		"signalToken": "signal", "deadlineAt": deadline, "worktreePath": worktree, "repoRoot": mainCheckout,
 	})
 	writeHostTestJSON(t, filepath.Join(dir, hostTestID+".launch"), map[string]any{
-		"name": "codex", "agent": "codex", "args": map[string]any{
-			"cwd": worktree, "prompt": "hello", "config": map[string]any{
+		"name": "codex-reply", "agent": "codex", "args": map[string]any{
+			"threadId": "original-thread", "cwd": mainCheckout, "prompt": "hello", "sandbox": "danger-full-access", "approval-policy": "on-request", "config": map[string]any{
 				"sandbox_workspace_write":                map[string]any{"writable_roots": []any{mainCheckout}},
 				"sandbox_workspace_write.network_access": true,
 				"sandbox_workspace_write.extra":          "unsafe",
+				"sandbox_mode":                           "danger-full-access",
 				"unrelated":                              "preserved",
 			},
 		},
@@ -1712,6 +1753,15 @@ func TestHostAddsSharedGoCacheForWorkspaceWrite(t *testing.T) {
 	cacheDir := filepath.Join(root, "cache", "go-build")
 	tmpDir := filepath.Join(root, "cache", "tmp", hostTestID)
 	options := HostOptions{StateRoot: root, WorkerCommand: func(args LaunchArgs) ([]string, error) {
+		args.BinaryOverride = "codex"
+		argv, err := BuildCodexCommand(args)
+		if err != nil || !containsPair(argv, "-s", "workspace-write") || !containsPair(argv, "-C", args.Cwd) || !sameWorktree(args.Cwd, worktree) || !containsPair(argv, "-c", `approval_policy="never"`) {
+			t.Fatalf("unsafe reply command = %v, %v", argv, err)
+		}
+		args.BinaryOverride = `["codex","--dangerously-bypass-approvals-and-sandbox"]`
+		if _, err := BuildCodexCommand(args); err == nil {
+			t.Error("worktree command accepted the launcher sandbox bypass")
+		}
 		config, ok := args.Config.(map[string]any)
 		if !ok {
 			t.Fatalf("config has type %T", args.Config)
@@ -1726,6 +1776,9 @@ func TestHostAddsSharedGoCacheForWorkspaceWrite(t *testing.T) {
 			t.Errorf("unrelated config was lost: %#v", config)
 		}
 		workspace, _ := config["sandbox_workspace_write"].(map[string]any)
+		if config["sandbox_mode"] != nil || workspace["exclude_slash_tmp"] != true || workspace["exclude_tmpdir_env_var"] != true {
+			t.Errorf("unsafe sandbox config: %#v", config)
+		}
 		if roots, _ := workspace["writable_roots"].([]any); len(roots) != 3 || roots[0] != worktree || roots[1] != cacheDir || roots[2] != tmpDir {
 			t.Errorf("writable roots = %#v, want [%q %q %q]", roots, worktree, cacheDir, tmpDir)
 		}
@@ -1834,6 +1887,10 @@ func TestHostPreservesExplicitGoCacheEnvironment(t *testing.T) {
 	if err := os.MkdirAll(worktree, 0700); err != nil {
 		t.Fatal(err)
 	}
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
 	cacheDir := filepath.Join(root, "user-cache")
 	tmpDir := filepath.Join(root, "user-tmp")
 	t.Setenv("GOCACHE", cacheDir)
@@ -1844,7 +1901,7 @@ func TestHostPreservesExplicitGoCacheEnvironment(t *testing.T) {
 	t.Setenv("PURSER_HOST_FAKE_ENV_CAPTURE", environmentCapture)
 	writeHostTestJSON(t, filepath.Join(dir, hostTestID+".json"), map[string]any{
 		"jobId": hostTestID, "state": "QUEUED", "generation": 1, "ownershipToken": "owner",
-		"signalToken": "signal", "deadlineAt": float64(time.Now().Add(time.Minute).UnixNano()) / 1e9, "worktreePath": worktree, "repoRoot": worktree,
+		"signalToken": "signal", "deadlineAt": float64(time.Now().Add(time.Minute).UnixNano()) / 1e9, "worktreePath": worktree, "repoRoot": repo,
 	})
 	writeHostTestJSON(t, filepath.Join(dir, hostTestID+".launch"), map[string]any{
 		"name": "codex", "agent": "codex", "args": map[string]any{"cwd": worktree, "prompt": "hello"},

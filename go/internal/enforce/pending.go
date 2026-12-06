@@ -77,7 +77,7 @@ func BuildPendingCall(in PendingCallInput) (map[string]any, map[string]any) {
 	}
 	if in.Worktree && in.Repository != nil {
 		var entries any
-		if in.WorktreeReplyPath == nil {
+		if !in.ReplyCall && in.WorktreeReplyPath == nil {
 			entries = baseline["status_entries"]
 		}
 		pending["main_checkout_baseline"] = CaptureMainCheckoutBaseline(*in.Repository, entries)

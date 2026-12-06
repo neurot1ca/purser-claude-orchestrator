@@ -154,6 +154,21 @@ func TestMaintenanceEligibilityJobDeadlines(t *testing.T) {
 	}
 }
 
+func TestSelectMaintenanceReportTypeYieldsRecentFailureAndRetries(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	directory := t.TempDir()
+	writeMaintenanceFixture(t, filepath.Join(directory, "last-run.json"), map[string]any{"completed_at": float64(now.Add(-48 * time.Hour).Unix())})
+	writeMaintenanceFixture(t, filepath.Join(directory, "reports", "test-gaps", "last-run.json"), map[string]any{"completed_at": float64(now.Add(-72 * time.Hour).Unix())})
+	writeMaintenanceFixture(t, filepath.Join(directory, "reports", "test-gaps", "last-failure.json"), map[string]any{"failed_at": float64(now.Add(-time.Hour).Unix())})
+	candidates := []string{"cleanup", "test-gaps"}
+	if got := SelectMaintenanceReportTypeAt(directory, candidates, now); got != "cleanup" {
+		t.Fatalf("recently failing type selection = %q, want cleanup", got)
+	}
+	if got := SelectMaintenanceReportTypeAt(directory, candidates, now.Add(24*time.Hour)); got != "test-gaps" {
+		t.Fatalf("selection after backoff = %q, want test-gaps", got)
+	}
+}
+
 func TestMaintenanceEligibilityNonNumericCompletionIsNotDue(t *testing.T) {
 	now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 	repo, state := t.TempDir(), t.TempDir()

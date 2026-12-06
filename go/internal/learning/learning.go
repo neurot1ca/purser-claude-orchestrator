@@ -269,7 +269,7 @@ func DistillJobs(stateRoot string, sources []Source, now float64, maxSources int
 		stamp := src.Job["finishedAt"]
 		state, _ := src.Job["state"].(string)
 		var record map[string]any
-		if terminal(state) && validNumber(stamp) && id == stem {
+		if terminal(state) && validNumber(stamp) && id == stem && src.Job["route"] != "consult" {
 			record = makeRecord(src.Job, ReadJobFacts(stateRoot, src.Job), stamp)
 		}
 		if record != nil && !recorded[id] {

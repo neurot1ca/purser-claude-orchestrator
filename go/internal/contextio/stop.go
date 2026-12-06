@@ -90,6 +90,7 @@ func Stop(event map[string]any, started time.Time) []byte {
 	if message != "" && !strings.Contains(joined, message) {
 		joined += "\n" + message
 	}
+	consultNotice := consultNotices(stateRoot(), repositoryProjectKey(repository), session, joined)
 	changed := false
 	clear := func(field string) { state[field] = nil; changed = true }
 	if notice, ok := state["notice_pending"].(map[string]any); ok && validNoticePending(notice) {
@@ -188,6 +189,9 @@ func Stop(event map[string]any, started time.Time) []byte {
 	var reasons []string
 	kinds := map[string]bool{}
 	add := func(kind, reason string) { reasons = append(reasons, reason); kinds[kind] = true }
+	if consultNotice != "" {
+		add("consult", consultNotice)
+	}
 	planReason := ""
 	if latestUser >= 0 {
 		if plans, err := ReconcilePlans(stateRoot(), repository); err == nil {

@@ -395,7 +395,12 @@ func sameWorktree(a, b string) bool {
 	if left == "" || right == "" {
 		return false
 	}
-	return left == right
+	if left == right {
+		return true
+	}
+	first, firstErr := os.Stat(a)
+	second, secondErr := os.Stat(b)
+	return firstErr == nil && secondErr == nil && os.SameFile(first, second)
 }
 
 func containsOwner(owners []string, id string) bool {

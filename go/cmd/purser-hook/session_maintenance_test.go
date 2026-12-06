@@ -48,8 +48,20 @@ func TestMaintenanceReportWakeRequiresMatchingOptIn(t *testing.T) {
 	if err := os.Unsetenv("PYTHONUTF8"); err != nil {
 		t.Fatal(err)
 	}
-	state, root := t.TempDir(), t.TempDir()
+	state, root, plugin := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("PURSER_STATE_DIR", state)
+	config := filepath.Join(plugin, ".claude", "hooks", "orchestrator", "config.json")
+	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_PLUGIN_ROOT", plugin)
+	plugin, err := filepath.EvalSymlinks(plugin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if output, err := testutil.Hide(exec.Command("git", "-C", root, "init", "-q")).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, output)
 	}
@@ -63,10 +75,17 @@ func TestMaintenanceReportWakeRequiresMatchingOptIn(t *testing.T) {
 		if len(args) != 5 || args[0] == "" || args[1] != "maintenance" || args[2] != "check" || args[3] != "--repo" || args[4] != resolved {
 			t.Fatalf("spawn args = %#v", args)
 		}
+		pluginRootSet := false
 		for _, value := range env {
 			if value == "PYTHONUTF8=1" {
 				t.Fatal("Go maintenance launch must not set Python environment")
 			}
+			if value == "CLAUDE_PLUGIN_ROOT="+plugin {
+				pluginRootSet = true
+			}
+		}
+		if !pluginRootSet {
+			t.Fatalf("detached maintenance launch omitted plugin root %q: %#v", plugin, env)
 		}
 		return nil
 	}

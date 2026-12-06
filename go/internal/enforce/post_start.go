@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"purser-hook/internal/contextio"
 	"purser-hook/internal/lease"
 	"purser-hook/internal/waiter"
 )
@@ -91,6 +92,9 @@ func postStart(event map[string]any, root string) (map[string]any, error) {
 		result["next"] = "Call codex_result with this jobId."
 	} else {
 		result["next"] = waiter.JobNext(jobID)
+		if reset, err := time.Parse(time.RFC3339Nano, stringValue(value["quotaResetAt"])); state == "QUEUED" && err == nil {
+			result["next"] = contextio.CodexQuotaWaitMessage(reset) + " " + waiter.JobNext(jobID)
+		}
 	}
 	textValue, _ := canonicalJSON(result)
 	return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PostToolUse",

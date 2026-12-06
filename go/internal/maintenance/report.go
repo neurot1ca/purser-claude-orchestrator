@@ -256,15 +256,15 @@ func PersistReport(state, repository, reportType, timestamp, commit, body string
 	if err = writeAtomic(path, []byte(content)); err != nil {
 		return "", err
 	}
-	if err = writeJSONAtomic(lastRunPath(project, reportType), map[string]any{"completed_at": float64(time.Now().UnixNano()) / 1e9}); err != nil {
-		return "", err
-	}
 	notice := map[string]any{"report_type": reportType, "report_path": path, "findings": findings, "finding_count": nullableCount(findings), "line_coverage_pct": coverage, "coverage_target_pct": coverageTargetPct, "shown": false}
 	if reportType == "test-gaps" {
 		notice["status"] = "unknown"
 		notice["line_coverage_pct"] = nil
 	}
 	if err = writeJSONAtomic(strings.TrimSuffix(path, ".md")+".notice.json", notice); err != nil {
+		return "", err
+	}
+	if err = writeJSONAtomic(lastRunPath(project, reportType), map[string]any{"completed_at": float64(time.Now().UnixNano()) / 1e9}); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -561,9 +561,11 @@ func roundFloat(value float64) float64 {
 func recordReportFailure(state, root, reportType, timestamp string, result map[string]any, cause error, started time.Time, quotaBefore map[string]any, agent string) {
 	stateName := stringValue(result["state"], "FAILED")
 	errorText := cause.Error()
-	failure := map[string]any{"project_root": root, "started_at": timestamp, "job_id": result["jobId"], "state": "FAILED", "error": errorText, "cost": map[string]any{"tokens": "unknown", "elapsed_seconds": roundSeconds(time.Since(started)), "quota_before": quotaOrUnknown(quotaBefore), "quota_after": quotaOrUnknown(latestMaintenanceQuota(time.Now(), agent)), "quota_change_active_window_pct": "unknown"}}
+	failedAt := time.Now()
+	failure := map[string]any{"project_root": root, "started_at": timestamp, "failed_at": float64(failedAt.UnixNano()) / 1e9, "job_id": result["jobId"], "state": "FAILED", "error": errorText, "cost": map[string]any{"tokens": "unknown", "elapsed_seconds": roundSeconds(time.Since(started)), "quota_before": quotaOrUnknown(quotaBefore), "quota_after": quotaOrUnknown(latestMaintenanceQuota(failedAt, agent)), "quota_change_active_window_pct": "unknown"}}
 	failurePath := filepath.Join(state, "projects", contextio.ProjectKey(root), "maintenance", "reports", reportType, "failures", timestamp+".json")
 	_ = writeJSONAtomic(failurePath, failure)
+	_ = writeJSONAtomic(filepath.Join(filepath.Dir(filepath.Dir(failurePath)), "last-failure.json"), map[string]any{"failed_at": failure["failed_at"]})
 	outcome, reason := "failed", "REPORT_FAILED"
 	if strings.Contains(errorText, "yielded to a user "+coderLabel(agent)+" job") {
 		outcome, reason = "yielded", "USER_JOB_PREEMPTED"

@@ -24,26 +24,8 @@ func replaceRecoverJob(opt RecoverOptions, stateRoot, jobID string, job *Record,
 	}
 	dir := filepath.Join(stateRoot, "codex_exec_mcp", "jobs")
 	values := recordMap(job)
-	queued := values["state"] == "QUEUED" && truthy(values["leaseQueued"])
-	if queued && !truthy(values["hostPid"]) {
-		generation, ok := recoveryInteger(job, "generation")
-		if !ok {
-			return "UNCONFIRMED"
-		}
-		token, ok := recoveryToken(opt)
-		if !ok {
-			return "UNCONFIRMED"
-		}
-		_ = job.Set("generation", generation+1)
-		_ = job.Set("ownershipToken", token)
-		if err := Write(filepath.Join(dir, jobID+".json"), job); err != nil {
-			return "UNCONFIRMED"
-		}
-		if opt.LaunchHost(dir, jobID, generation+1, token) != nil {
-			return "UNCONFIRMED"
-		}
-		return "RECOVERED"
-	}
+	quotaQueued := values["state"] == "QUEUED" && values["notBefore"] != nil
+	queued := values["state"] == "QUEUED" && truthy(values["leaseQueued"]) || quotaQueued
 	if queued {
 		generation, ok := recoveryInteger(job, "generation")
 		if !ok {
@@ -53,8 +35,13 @@ func replaceRecoverJob(opt RecoverOptions, stateRoot, jobID string, job *Record,
 		if !ok {
 			return "UNCONFIRMED"
 		}
-		for _, key := range []string{"hostPid", "hostCreatedAt", "hostContained", "signalPort"} {
-			job.Delete(key)
+		if quotaQueued || truthy(values["hostPid"]) {
+			for _, key := range []string{"hostPid", "hostCreatedAt", "hostContained", "signalPort"} {
+				job.Delete(key)
+			}
+		}
+		if quotaQueued {
+			_ = job.Set("quotaHostLaunchAt", now)
 		}
 		_ = job.Set("generation", generation+1)
 		_ = job.Set("ownershipToken", token)
@@ -62,6 +49,9 @@ func replaceRecoverJob(opt RecoverOptions, stateRoot, jobID string, job *Record,
 			return "UNCONFIRMED"
 		}
 		if err := opt.LaunchHost(dir, jobID, generation+1, token); err != nil {
+			if quotaQueued || !truthy(values["hostPid"]) {
+				return "UNCONFIRMED"
+			}
 			return replacementHostLaunchFailed(job, dir, jobID, now, "Queued host launch failed")
 		}
 		return "RECOVERED"

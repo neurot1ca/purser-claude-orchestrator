@@ -36,6 +36,28 @@ test('summarizes mixed job states and keeps the current per-job table for detail
   ].join('\n'))
 })
 
+test('renders consults as running, done or failed without review or apply prompts', () => {
+  const cases = [
+    { state: 'RUNNING', want: 'running', count: '● 1 running' },
+    { state: 'SUCCEEDED', want: 'done', count: '✓ 1 done' },
+    { state: 'FAILED', want: 'failed', count: '! 1 failed' },
+  ]
+  for (const { state, want, count } of cases) {
+    const board = renderJobBoard({
+      indexes: [{ jobId: runningId, call: 'consult', call_key: 'consult', route: 'consult' }],
+      jobs: [{ jobId: runningId, call: 'consult', state, label: 'Consult', route: 'consult',
+        model: 'gpt-6-astra', effort: 'xhigh', phase: 'operation', boardDisplayCount: 0 }],
+      bundles: { consult: { reviewer1_result: 'PASS', apply: 'codex_apply', claude_review_mode: 'FULL' } },
+    }, 1000)!
+    expect(board.summary.map(part => part.text).join('')).toContain(count)
+    expect(board.detail).toContain(`| Consult | gpt-6-astra (xhigh) | ${want} | — | skipped | n/a |`)
+    expect(board.detail).not.toMatch(/fetching result|in review|accepted|collect|apply this/i)
+  }
+  const failedIndex = { jobId: runningId, call: 'consult', route: 'consult', stage: 'FAILED' }
+  const succeeded = renderJobBoard({ indexes: [failedIndex], jobs: [{ jobId: runningId, call: 'consult', state: 'SUCCEEDED', label: 'Consult', finishedAt: 990, boardDisplayCount: 0 }] }, 1000)
+  expect(succeeded?.detail).toContain('| Consult | — | failed | — | skipped | n/a |')
+})
+
 test('pane propagates next failures and preserves prior after a later render failure', async ($, on) => {
   const event = {
     plugin: 'purser', surface: 'terminal', component: 'Pane', requestId: 'purser-job-board',
@@ -58,7 +80,7 @@ test('pane propagates next failures and preserves prior after a later render fai
     let renderFailed = false
     const engine = new Proxy({ ...$ }, {
       get(target, key) {
-        if (key === 'session') return { cwd: async () => '/pane-regression' } satisfies Pick<EngineInterface['session'], 'cwd'>
+        if (key === 'session') return { cwd: async () => '/pane-regression', id: async () => 'board-fixture' } satisfies Pick<EngineInterface['session'], 'cwd' | 'id'>
         if (key === 'plugin') return { root: '/plugin' } satisfies Pick<EngineInterface['plugin'], 'root'>
         if (key === 'env') return { get: async (name) => ({ OS: 'Linux', HOME: '/home/test', OSTYPE: 'linux', HOSTTYPE: 'x86_64' }[name]) } satisfies Pick<EngineInterface['env'], 'get'>
         if (key === 'process') return { run: async () => ({
@@ -309,6 +331,63 @@ test('bar and pane use one snapshot across coding, review and an empty refresh',
     await emptyPane.unmount()
     await empty.unmount()
   }
+})
+
+test('shows this session’s cross-project jobs in the bar and pane only', async ($, on) => {
+  mock.clock(on)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  mock.env(on, { OS: 'Linux', HOME: '/home/test', OSTYPE: 'linux-gnu', HOSTTYPE: 'x86_64' })
+  const sessionId = 'board-own-session'
+  const ownId = 'd'.repeat(64)
+  const otherId = 'e'.repeat(64)
+  const projectKey = 'aaaaaaaaaaaaaaaa'
+  let cwd = '/project-a'
+  on('session.cwd', () => ({ value: cwd }))
+  on('session.id', () => ({ value: sessionId }))
+  on('process.run', (_$, e) => e.argv[0] === 'git'
+    ? cwd === '/not-a-repository'
+      ? { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } }
+      : { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: '/project-a', stderr: '' } }
+    : { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: projectKey, stderr: '' } })
+  const indexes = [
+    { jobId: ownId, call: 'run', project_key: 'bbbbbbbbbbbbbbbb', session_id: sessionId },
+    { jobId: otherId, call: 'run', project_key: 'bbbbbbbbbbbbbbbb', session_id: 'another-session' },
+  ]
+  const jobs = [
+    { jobId: ownId, call: 'run', state: 'RUNNING', label: 'own work', model: 'gpt-6-sol', acceptedAt: 990 },
+    { jobId: otherId, call: 'run', state: 'RUNNING', label: 'other work', model: 'gpt-6-sol', acceptedAt: 990 },
+  ]
+  on('fs.list', (_$, e) => ({ value: e.path.replace(/\\/g, '/').endsWith('/async_jobs')
+    ? indexes.map(index => ({ name: `${index.jobId}.json`, kind: 'file', size: 1, mtimeMs: 0, isLink: false })) : [] }))
+  on('fs.read', (_$, e) => {
+    const path = e.path.replace(/\\/g, '/')
+    const index = indexes.find(record => path.endsWith(`/async_jobs/${record.jobId}.json`))
+    if (index) return { value: JSON.stringify(index) }
+    const job = jobs.find(record => path.endsWith(`/jobs/${record.jobId}.json`))
+    return job ? { value: JSON.stringify(job) } : { deny: 'ENOENT' }
+  })
+  const barEvent = { plugin: 'purser', surface: 'terminal', component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 80, scroll: { offset: 0, bodyRows: 8 }, view: {} } } as const
+  const paneEvent = { plugin: 'purser', surface: 'terminal', component: 'Pane', requestId: 'purser-job-board',
+    props: { title: 'Jobs', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 12 }, view: {} } } as const
+
+  const bar = await $.ui.mount(barEvent)
+  expect(await bar.find({ type: 'Text', text: '● 1' })).toBeDefined()
+  expect(await bar.find({ type: 'Text', text: ' coding' })).toBeDefined()
+  await bar.press({ key: 'purser-board-details' })
+  const pane = await $.ui.mount(paneEvent)
+  const detail = (await pane.find({ type: 'Markdown' }))?.text ?? ''
+  expect(detail).toContain('| own work |')
+  expect(detail).not.toContain('other work')
+  await pane.unmount()
+  await bar.unmount()
+
+  // A cwd outside a Git repository has no project key, but still sees its own jobs.
+  cwd = '/not-a-repository'
+  const nonGitBar = await $.ui.mount(barEvent)
+  expect(await nonGitBar.find({ type: 'Text', text: '● 1' })).toBeDefined()
+  expect(await nonGitBar.find({ type: 'Text', text: ' coding' })).toBeDefined()
+  await nonGitBar.unmount()
 })
 
 test('returns no board when this project has no jobs', () => {

@@ -339,6 +339,21 @@ func LatestQuota(home string, now time.Time) (map[string]any, bool) {
 	return quota, ok
 }
 
+func CodexQuotaReset(quota map[string]any, window string, now time.Time) time.Time {
+	reset, err := time.Parse(time.RFC3339Nano, str(quota[window+"_resets_at"]))
+	if err != nil || !reset.After(now) {
+		return time.Time{}
+	}
+	return reset.UTC()
+}
+
+const CodexQuotaWaitLimit = time.Hour
+const CodexQuotaResetMargin = time.Minute
+
+func CodexQuotaWaitMessage(reset time.Time) string {
+	return "The job waits for the Codex quota reset at " + reset.UTC().Format("2006-01-02 15:04:05 UTC") + " and starts automatically after the reset."
+}
+
 func maintenanceShow(notice, quota map[string]any, window *[3]any) (bool, string, bool) {
 	if window == nil {
 		return false, "", false

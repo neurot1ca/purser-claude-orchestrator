@@ -29,7 +29,7 @@ func TestProjectRoleResolution(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(rolePath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(rolePath, []byte("schema_version = 1\n[roles]\ncoder = \"claude\"\n[trust]\npaths = [\"/project-granted\"]\n"), 0600); err != nil {
+	if err := os.WriteFile(rolePath, []byte("schema_version = 1\n[roles]\ncoder = \"claude\"\n[advisor]\nagent = \"codex\"\nmodel = \"gpt-6.2-astra\"\neffort = \"xhigh\"\n[trust]\npaths = [\"/project-granted\"]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	a, err := ResolveUserConfig(state, projectA, global)
@@ -45,6 +45,9 @@ func TestProjectRoleResolution(t *testing.T) {
 	}
 	if a["mechanical"].(map[string]any)["opencode_enabled"] != false || a["trust"].(map[string]any)["paths"].([]any)[0] != "/trusted" {
 		t.Fatalf("missing-section fallback or global trust failed: %#v", a)
+	}
+	if a["advisor"].(map[string]any)["model"] != "gpt-6.2-astra" || b["advisor"] != nil {
+		t.Fatalf("project advisor override leaked or was lost: A=%#v B=%#v", a["advisor"], b["advisor"])
 	}
 	if _, ok := b["trust"].(map[string]any); !ok {
 		t.Fatalf("global trust missing: %#v", b)

@@ -635,9 +635,11 @@ func TestPreWorktreeReplyQueuesOnlyOnHotOverlap(t *testing.T) {
 	for _, tc := range []struct {
 		name, scope string
 		wantQueued  bool
+		retired     bool
 	}{
 		{name: "overlapping active lease", scope: "tests/", wantQueued: true},
 		{name: "non-overlapping reply", scope: "docs/", wantQueued: false},
+		{name: "retired worktree", scope: "docs/", retired: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scratch := preTempDir(t)
@@ -671,9 +673,13 @@ func TestPreWorktreeReplyQueuesOnlyOnHotOverlap(t *testing.T) {
 			}
 			shimRoot := filepath.Join(runtimeRoot, "codex_exec_mcp", "threads")
 			threadSum := sha256.Sum256([]byte(thread))
-			if err := atomicAdmissionJSON(filepath.Join(shimRoot, hex.EncodeToString(threadSum[:])+".json"), map[string]any{
-				"thread_id": thread, "cwd": repo, "config_args": []any{}, "worktreePath": repo,
-			}); err != nil {
+			threadRecord := map[string]any{"thread_id": thread, "cwd": repo, "config_args": []any{}, "repoRoot": repo}
+			if tc.retired {
+				git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "base")
+			} else {
+				threadRecord["worktreePath"] = repo
+			}
+			if err := atomicAdmissionJSON(filepath.Join(shimRoot, hex.EncodeToString(threadSum[:])+".json"), threadRecord); err != nil {
 				t.Fatal(err)
 			}
 			store := lease.New(filepath.Join(runtimeRoot, "projects", project))
@@ -698,6 +704,43 @@ func TestPreWorktreeReplyQueuesOnlyOnHotOverlap(t *testing.T) {
 			}
 			if queued := updated["leaseQueued"] == true; queued != tc.wantQueued {
 				t.Fatalf("leaseQueued=%v, want %v; input=%#v", queued, tc.wantQueued, updated)
+			}
+			if tc.retired {
+				path, err := pendingPath(runtimeRoot, event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var pending map[string]any
+				if err := json.Unmarshal(data, &pending); err != nil {
+					t.Fatal(err)
+				}
+				worktree := filepath.Join(scratch, "replacement")
+				git(t, repo, "worktree", "add", "--detach", worktree, "HEAD")
+				snapshot, err := testutil.Hide(exec.Command("git", "-C", worktree, "rev-parse", "HEAD^{tree}")).Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				pending["worktree_path"], pending["worktree_snapshot"] = worktree, strings.TrimSpace(string(snapshot))
+				if err := os.WriteFile(filepath.Join(repo, "outside.txt"), []byte("escaped edit\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				bundle := baseBundle("")
+				if _, err := assemblePostDelta(repo, pending, bundle, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				schedulePostReview(repo, pending, bundle, postProfile{}, nil, nil, time.Second, true, true)
+				if bundle["reviewer1_skipped_reason"] != mainCheckoutChangedCode || bundle["claude_review_mode"] != "FULL" {
+					t.Fatalf("reply reported a clean no-delta: %#v", bundle)
+				}
+				for _, finding := range bundle["findings"].([]any) {
+					if mapValue(finding)["code"] == "IMPLEMENTATION_NO_DELTA" {
+						t.Fatalf("reply reported a clean no-delta: %#v", bundle)
+					}
+				}
 			}
 		})
 	}

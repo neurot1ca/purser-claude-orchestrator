@@ -480,6 +480,64 @@ func TestReconcileMechanicalInventoryOpensOnlyPostBaselineRace(t *testing.T) {
 	}
 }
 
+func TestReconcileFinishedRaceReopensForKnownUnmeasuredCandidates(t *testing.T) {
+	root := t.TempDir()
+	writeReconciliationInventory(t, root)
+	path := filepath.Join(root, "opencode", "candidates.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inventory map[string]any
+	if err = json.Unmarshal(data, &inventory); err != nil {
+		t.Fatal(err)
+	}
+	inventory["race"] = map[string]any{"started": true, "finished": true, "winner": "retired", "entrants": []any{"retired", "older"}}
+	data, _ = json.Marshal(inventory)
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ids := candidateIDs(inventory["candidates"].([]any))
+	if err = ReconcileMechanicalInventory(root, ids, "2026-12-06"); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(data, &inventory); err != nil {
+		t.Fatal(err)
+	}
+	race, ok := inventory["race"].(map[string]any)
+	if !ok || race["finished"] != false || race["leader"] != "vendor/runner-up" || race["stage"] != "newcomer_vs_leader" || !reflect.DeepEqual(race["entrants"], []any{"vendor/shadow", "vendor/runner-up"}) {
+		t.Fatalf("reopened race = %#v", inventory["race"])
+	}
+}
+
+func TestReconcileReplacesRetiredLeaderSnapshot(t *testing.T) {
+	root := t.TempDir()
+	writeReconciliationInventory(t, root)
+	leaderPath := filepath.Join(root, "opencode", "leader.json")
+	if err := os.WriteFile(leaderPath, []byte(`{"model":"retired","successes":4,"sample_count":5,"announced":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"vendor/served", "vendor/runner-up", "vendor/shadow"}
+	if err := ReconcileMechanicalInventory(root, ids, "2026-12-06"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(leaderPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot map[string]any
+	if err = json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot["model"] != "vendor/runner-up" || snapshot["announced"] != false {
+		t.Fatalf("leader snapshot = %#v", snapshot)
+	}
+}
+
 func TestReconcileLegacyInventoryStartsBracketOnce(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "opencode"), 0700); err != nil {

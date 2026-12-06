@@ -190,7 +190,7 @@ func Cancel(stateRoot string, args map[string]any, options ...CancelOptions) map
 		}
 		return jobResult(map[string]any{"jobId": id, "state": state, "discarded": true})
 	}
-	if values["leaseQueued"] == true && state == "QUEUED" {
+	if state == "QUEUED" && (values["leaseQueued"] == true || values["notBefore"] != nil) {
 		lock, err := AcquireOwnership(dir, id)
 		if err != nil {
 			return processUnconfirmed(id)

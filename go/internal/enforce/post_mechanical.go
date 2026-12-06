@@ -352,11 +352,26 @@ func ReconcileMechanicalInventory(root string, modelIDs []string, catalogDate st
 		}
 	}
 	inventory["candidates"], inventory["retired_candidates"], inventory["catalog_date"] = newActive, newHistory, catalogDate
-	if len(newcomers) > 0 {
-		if _, raceOpen := inventory["race"].(map[string]any); !raceOpen {
+	race, hasRace := inventory["race"].(map[string]any)
+	if len(newcomers) > 0 || (hasRace && race["finished"] == true) {
+		if !hasRace || race["finished"] == true {
+			entrants := newcomers
+			if hasRace {
+				entrants = make([]any, 0, len(newActive))
+				for _, raw := range newActive {
+					candidate, _ := raw.(map[string]any)
+					if candidate == nil || candidate["status"] == "failed" {
+						continue
+					}
+					samples, _ := candidate["mechanical_samples"].([]any)
+					if len(anyBools(samples)) < mechanicalMinSamples {
+						entrants = append(entrants, candidate["id"])
+					}
+				}
+			}
 			leader := measuredLeader(newActive)
-			if leader != "" {
-				entrants := append([]any{}, newcomers...)
+			if leader != "" && len(entrants) > 0 {
+				entrants = append([]any{}, entrants...)
 				stage := "newcomer_bracket"
 				if len(entrants) == 1 {
 					stage = "newcomer_vs_leader"
@@ -373,21 +388,25 @@ func ReconcileMechanicalInventory(root string, modelIDs []string, catalogDate st
 	if err = atomicWrite(path, data); err != nil {
 		return err
 	}
-	if race, ok := inventory["race"].(map[string]any); ok {
-		_ = syncMechanicalRaceLeader(root, inventory, race)
+	if err = syncMechanicalRaceLeader(root, inventory, race); err != nil {
+		return err
 	}
 	return nil
 }
 
 func measuredLeader(candidates []any) string {
+	best, bestScore := "", 0.0
 	for _, raw := range candidates {
 		if c, ok := raw.(map[string]any); ok && c["status"] == "measured" {
-			if id, ok := c["id"].(string); ok {
-				return id
+			id, idOK := c["id"].(string)
+			samples, _ := c["mechanical_samples"].([]any)
+			score, measured := MechanicalScore(anyBools(samples))
+			if idOK && measured && (best == "" || score > bestScore) {
+				best, bestScore = id, score
 			}
 		}
 	}
-	return ""
+	return best
 }
 
 func recordMechanicalRaceSample(root, model string, success bool) error {
@@ -613,6 +632,25 @@ func syncMechanicalRaceLeader(root string, inventory, race map[string]any) error
 				if writeErr := atomicWrite(leaderPath, updated); writeErr != nil {
 					return writeErr
 				}
+			} else if candidates, _ := inventory["candidates"].([]any); measuredLeader(candidates) != "" {
+				leader := measuredLeader(candidates)
+				candidate := mechanicalCandidate(inventory, leader)
+				samples, _ := candidate["mechanical_samples"].([]any)
+				successes := 0
+				for _, sample := range samples {
+					if sample == true {
+						successes++
+					}
+				}
+				updated, marshalErr := json.Marshal(map[string]any{"model": leader, "successes": successes, "sample_count": len(samples), "announced": false})
+				if marshalErr != nil {
+					return marshalErr
+				}
+				if writeErr := atomicWrite(leaderPath, updated); writeErr != nil {
+					return writeErr
+				}
+			} else if removeErr := os.Remove(leaderPath); removeErr != nil && !os.IsNotExist(removeErr) {
+				return removeErr
 			}
 		}
 	}

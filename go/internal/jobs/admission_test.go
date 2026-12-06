@@ -40,7 +40,7 @@ func TestAdmissionFixtureReplay(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			root := admissionTempDir(t)
 			setupAdmission(t, root, tc.Name)
-			ready, err := BindQueuedBaseline(root, admissionJobID())
+			ready, err := BindQueuedBaseline(root, admissionJobID(), false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +72,7 @@ func TestBindQueuedBaselineRefreshesMainCheckoutBaseline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "repo", "src", "file"), []byte("changed while queued\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ready, err := BindQueuedBaseline(root, admissionJobID())
+	ready, err := BindQueuedBaseline(root, admissionJobID(), false)
 	if err != nil || !ready {
 		t.Fatalf("queued baseline binding: ready=%v err=%v", ready, err)
 	}

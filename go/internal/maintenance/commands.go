@@ -389,7 +389,7 @@ func DelayedCheck(repository, state string, delay time.Duration, runner Runner) 
 	if len(due) == 0 {
 		return "", nil
 	}
-	kind := contextio.SelectMaintenanceReportType(dir, due)
+	kind := contextio.SelectMaintenanceReportTypeAt(dir, due, now)
 	return RunAndPersistReport(runner, state, root, kind)
 }
 

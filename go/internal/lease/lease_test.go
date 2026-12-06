@@ -251,6 +251,7 @@ func TestAdmissionParityOutcome(t *testing.T) {
 			TaskID   string   `json:"task_id"`
 			Scope    []string `json:"scope"`
 			Options  struct {
+				ResumeReleased bool
 				JobID          *string `json:"job_id"`
 				TimeoutSeconds float64 `json:"timeout_seconds"`
 				ReadOnly       bool    `json:"read_only"`

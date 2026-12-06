@@ -12,7 +12,7 @@ import (
 	"purser-hook/internal/projectkey"
 )
 
-var projectRoleSections = []string{"roles", "coding", "reviewer", "fallback", "mechanical"}
+var projectRoleSections = []string{"roles", "coding", "reviewer", "advisor", "fallback", "mechanical"}
 
 // ProjectRolesPath returns the user-scoped role file for a repository. Git
 // subdirectories share the top-level key; non-git directories use their path.

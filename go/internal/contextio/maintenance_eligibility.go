@@ -115,6 +115,12 @@ func MaintenanceEligible(repository, state string, now time.Time, quota map[stri
 
 // SelectMaintenanceReportType mirrors _select_due_report_type for due types.
 func SelectMaintenanceReportType(directory string, candidates []string) string {
+	return SelectMaintenanceReportTypeAt(directory, candidates, time.Now())
+}
+
+// SelectMaintenanceReportTypeAt yields a recently failing type to another due
+// type without advancing its successful completion time.
+func SelectMaintenanceReportTypeAt(directory string, candidates []string, now time.Time) string {
 	selected, selectedAt := "", 0.0
 	for i, candidate := range candidates {
 		if candidate != "cleanup" && candidate != "test-gaps" {
@@ -128,6 +134,12 @@ func SelectMaintenanceReportType(directory string, candidates []string) string {
 		if last, valid := readSmallObject(path); valid {
 			if value, ok := maintenanceNumber(last["completed_at"]); ok {
 				lastAt = value
+			}
+		}
+		failurePath := filepath.Join(directory, "reports", candidate, "last-failure.json")
+		if failure, valid := readSmallObject(failurePath); valid {
+			if failedAt, ok := maintenanceNumber(failure["failed_at"]); ok && failedAt > lastAt && failedAt <= float64(now.UnixNano())/1e9 && now.Sub(time.Unix(0, int64(failedAt*1e9))) < 24*time.Hour {
+				continue
 			}
 		}
 		if selected == "" || lastAt < selectedAt || lastAt == selectedAt && i < indexMaintenanceType(selected, candidates) {

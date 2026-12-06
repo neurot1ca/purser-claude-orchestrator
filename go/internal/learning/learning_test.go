@@ -56,6 +56,22 @@ func TestDistillNewThenSkipExisting(t *testing.T) {
 	}
 }
 
+func TestDistillConsult(t *testing.T) {
+	root := t.TempDir()
+	src := fixtureSource(t, root, 1)
+	src.Job["route"] = "consult"
+	ids, err := DistillJobs(root, []Source{src}, 100, 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ids[SourceKey(strings.Repeat("0", 63)+"1")] || !IsDistilled(root, strings.Repeat("0", 63)+"1") {
+		t.Fatal("consult source was not acknowledged")
+	}
+	if records := ReadSummary(root)["records"].([]any); len(records) != 0 {
+		t.Fatalf("consult produced coding records: %#v", records)
+	}
+}
+
 func TestDistillRecordCapExcludesEvictedReviewerSamples(t *testing.T) {
 	root := t.TempDir()
 	sources := make([]Source, MaxTaskRecords+1)

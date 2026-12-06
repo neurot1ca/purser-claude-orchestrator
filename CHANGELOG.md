@@ -3,6 +3,15 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.266 — 2026-12-06
+
+- **Added:** `/purser:consult <question>` sends your question, exactly as typed, to an independent read-only Codex advisor (newest Astra model by default) and links its full answer, with no length cap, when it is ready.
+- **Added:** When the Codex 5-hour quota is at 95% or more and resets within an hour, a new job waits and starts by itself after the reset, and a job stopped by the usage limit resumes once on the same thread.
+- **Fixed:** A reply job whose earlier worktree was removed is told its new working directory, cannot write to the main checkout, and a main-checkout change during a no-change job is flagged for review.
+- **Fixed:** Background maintenance no longer stalls when one report type keeps failing: a failed type yields to other due types for 24 hours, and detached maintenance runs find the plugin root.
+- **Fixed:** The free OpenCode model race reopens when new candidates appear, and a retired race leader is replaced or removed.
+- **Fixed:** The job row above the prompt shows the jobs a session started even when they run in another project or the session is outside a Git repository.
+
 ## 0.1.265 — 2026-12-06
 
 - **Changed:** Init applies the chosen setup without a final confirmation, asks its questions in fewer rounds with smaller detection output, and offers OpenCode with a paid DeepSeek model as the coder when an OpenCode Go or paid Zen subscription is detected.

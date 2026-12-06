@@ -193,6 +193,9 @@ func TestPostBoardTerminalAndQueuedStates(t *testing.T) {
 		{name: "running coded", job: map[string]any{"state": "SUCCEEDED", "label": "Task coded", "finishedAt": 1800000000, "boardDisplayCount": 0}, want: "coded · fetching result"},
 		{name: "finalization failure overrides succeeded worker", job: map[string]any{"state": "SUCCEEDED", "label": "Task failed", "finishedAt": 1800000000, "boardDisplayCount": 0}, indexStage: "FAILED", want: "| Task failed | — | failed |", unwant: "fetching result"},
 		{name: "queued without label", job: map[string]any{"state": "QUEUED", "taskId": "task-queued"}, want: "| task-queued | — | queued |"},
+		{name: "consult running", job: map[string]any{"state": "RUNNING", "label": "Consult", "consultProjectKey": "fixture"}, want: "| Consult | — | running | — | skipped | n/a |"},
+		{name: "consult done", job: map[string]any{"state": "SUCCEEDED", "label": "Consult", "finishedAt": 1800000000, "boardDisplayCount": 0, "consultQuestionSHA256": "hash"}, want: "| Consult | — | done | — | skipped | n/a |"},
+		{name: "consult partial failed", job: map[string]any{"state": "FAILED", "label": "Consult", "finishedAt": 1800000000, "boardDisplayCount": 0, "consultProjectKey": "fixture"}, want: "| Consult | — | failed | — | skipped | n/a |"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

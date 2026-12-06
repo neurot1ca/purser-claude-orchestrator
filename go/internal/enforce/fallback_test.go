@@ -48,7 +48,7 @@ func TestFallbackPreP36Fixture(t *testing.T) {
 				t.Fatal(err)
 			}
 			parsed := policy.OrchParseResult{Valid: true, Phase: &item.Phase, Reason: &item.Reason}
-			got := decideFallbackPre(parsed, item.Session, item.Active, item.Fallback, item.Quota, item.Launch, stamp)
+			got := decideFallbackPre(parsed, item.Session, item.Active, item.Fallback, item.Quota, item.Launch, stamp, false)
 			for key, want := range item.Expected {
 				var actual any
 				switch key {
@@ -107,9 +107,35 @@ func TestQuotaUserOverrideProceedsWithPrimaryAt92Percent(t *testing.T) {
 	phase, override := "implementation", "user_override"
 	got := decideFallbackPre(policy.OrchParseResult{Phase: &phase, Reason: &override}, "session",
 		map[string]any{"active_coder": "primary"}, map[string]any{"model": "fallback-model"},
-		map[string]any{"5h_used_pct": 92, "5h_resets_at": "2026-10-17T18:00:00Z"}, nil, time.Now())
+		map[string]any{"5h_used_pct": 92, "5h_resets_at": "2026-10-17T18:00:00Z"}, nil, time.Now(), false)
 	if got.Action != "continue" {
 		t.Fatalf("decision = %#v, want proceed with primary", got)
+	}
+}
+
+func TestDeferredCodexStartSuppressesFallbackQuestion(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	reset := now.Add(time.Hour)
+	phase := "implementation"
+	got := decideFallbackPre(policy.OrchParseResult{Phase: &phase}, "session",
+		map[string]any{"active_coder": "primary"}, map[string]any{"model": "fallback-model"},
+		map[string]any{"5h_used_pct": 95, "5h_resets_at": reset.Format(time.RFC3339), "7d_used_pct": 20}, nil, now, true)
+	if got.Action != "continue" || !got.QuotaReset.Equal(reset) {
+		t.Fatalf("expected quota deferral without fallback question, got %#v", got)
+	}
+}
+
+func TestQuotaDeferralRequiresWeeklyEvidence(t *testing.T) {
+	now := time.Now().UTC()
+	for _, weekly := range []any{nil, "unknown", -1, 90, 100} {
+		quota := map[string]any{"5h_used_pct": 95, "5h_resets_at": now.Add(time.Minute).Format(time.RFC3339)}
+		if weekly != nil {
+			quota["7d_used_pct"] = weekly
+		}
+		got := decideFallbackPre(policy.OrchParseResult{}, "session", nil, nil, quota, nil, now, true)
+		if got.Action != "deny" || got.Code != "LOW_CODEX_QUOTA" || !got.QuotaReset.IsZero() {
+			t.Fatalf("weekly evidence %v allowed deferral: %#v", weekly, got)
+		}
 	}
 }
 
@@ -119,7 +145,7 @@ func TestFallbackPendingUserOverrideApprovesSwitch(t *testing.T) {
 		"question_session": "session", "question_shown": true, "answerable": true,
 	}}
 	got := decideFallbackPre(policy.OrchParseResult{Phase: &phase, Reason: &override}, "session", active,
-		map[string]any{"model": "fallback-model"}, nil, nil, time.Now())
+		map[string]any{"model": "fallback-model"}, nil, nil, time.Now(), false)
 	if got.Action != "approve" {
 		t.Fatalf("decision = %#v, want fallback approval", got)
 	}

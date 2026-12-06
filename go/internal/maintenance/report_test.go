@@ -240,6 +240,12 @@ func TestRunAndPersistReportSuccessAndFailure(t *testing.T) {
 				if json.Unmarshal(data, &record) != nil || record["state"] != "FAILED" || record["job_id"] != fake.jobID {
 					t.Fatalf("failure record: %s", data)
 				}
+				if _, err := os.Stat(filepath.Join(key, "last-failure.json")); err != nil {
+					t.Fatalf("per-type failure timestamp missing: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(key, "last-run.json")); !os.IsNotExist(err) {
+					t.Fatalf("failed report recorded as successful: %v", err)
+				}
 				reports, _ := filepath.Glob(filepath.Join(key, "*.md"))
 				if len(reports) != 0 {
 					t.Fatalf("failure created report: %v", reports)

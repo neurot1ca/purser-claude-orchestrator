@@ -195,7 +195,10 @@ func assemblePostDelta(repoRoot string, pending, bundle map[string]any, protecte
 	return bundle, nil
 }
 
-const mainCheckoutPathCap = 50
+const (
+	mainCheckoutPathCap     = 50
+	mainCheckoutChangedCode = "MAIN_CHECKOUT_CHANGED_DURING_WORKTREE_JOB"
+)
 
 // CaptureMainCheckoutBaseline records bounded status and file metadata for worktree jobs.
 func CaptureMainCheckoutBaseline(root string, entries any) map[string]any {
@@ -364,7 +367,7 @@ func inspectMainCheckout(root string, baseline map[string]any, scope []string, d
 		if filesOK && linesOK && files == 0 && lines == 0 && allInScope {
 			message += " These changed files are within the job scope, but the worktree has no delta; Claude may adopt them after review."
 		}
-		bundle["findings"] = appendPostFinding(bundle["findings"], "MAIN_CHECKOUT_CHANGED_DURING_WORKTREE_JOB", message)
+		bundle["findings"] = appendPostFinding(bundle["findings"], mainCheckoutChangedCode, message)
 		findings := bundle["findings"].([]any)
 		finding := findings[len(findings)-1].(map[string]any)
 		finding["paths"], finding["path_count"], finding["truncated"] = preview, len(paths), len(paths) > mainCheckoutPathCap

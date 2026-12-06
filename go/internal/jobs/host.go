@@ -52,6 +52,35 @@ const worktreeRootNote = "\nUse the job worktree as project root; map absolute c
 
 // RunHostGeneration owns and executes one queued agent generation.
 func RunHostGeneration(dir, jobID string, generation int64, token string, options ...HostOptions) (map[string]any, error) {
+	for {
+		result, err := runHostGeneration(dir, jobID, generation, token, options...)
+		if err != nil || result["status"] != "quota_queued" {
+			return result, err
+		}
+		stateRoot := filepath.Dir(filepath.Dir(dir))
+		recovery := RecoverOptions{
+			// This host has stopped its worker tree and closed its signal endpoint.
+			ProcessAlive: func(int, int64) string { return "DEAD" },
+			LaunchHost: func(_ string, _ string, nextGeneration int64, nextToken string) error {
+				generation, token = nextGeneration, nextToken
+				return nil
+			},
+		}
+		recovery.Replace = func(root, id string, job *Record, now float64) string {
+			values := recordMap(job)
+			if values["generation"] != float64(generation) || values["ownershipToken"] != token {
+				return "UNCHANGED"
+			}
+			return replaceRecoverJob(recovery, root, id, job, now)
+		}
+		outcome := RecoverJob(stateRoot, jobID, float64(time.Now().UnixNano())/1e9, recovery)
+		if outcome != "RECOVERED" {
+			return nil, fmt.Errorf("quota host replacement: %s", outcome)
+		}
+	}
+}
+
+func runHostGeneration(dir, jobID string, generation int64, token string, options ...HostOptions) (map[string]any, error) {
 	if len(jobID) != 64 || !validJobID(jobID) || generation < 1 || token == "" {
 		return nil, errors.New("invalid host generation identity")
 	}
@@ -77,6 +106,8 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 	if recordedID != jobID || recordedGeneration != generation || recordedToken != token || state != "QUEUED" {
 		return map[string]any{"status": "stale"}, nil
 	}
+	var quotaResume bool
+	job.Get("quotaResume", &quotaResume)
 	launchPath := filepath.Join(dir, jobID+".launch")
 	launchData, err := os.ReadFile(launchPath)
 	if err != nil {
@@ -99,15 +130,53 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 	if err = json.Unmarshal(launch.Args, &args); err != nil {
 		return nil, err
 	}
-	var prompt string
-	if value, ok := argsMap["prompt"].(string); ok {
-		prompt = value
+	var replyWorktreeChanged bool
+	if !job.Get("replyWorktreeChanged", &replyWorktreeChanged) {
+		replyWorktreeChanged = launch.Name == "codex-reply" && worktreePath == "" && argsMap["worktree"] == true
 	}
+	taskText, _ := argsMap["prompt"].(string)
+	prompt := taskText
 	args.Name = launch.Name
 	if args.ThreadID == "" {
 		args.ThreadID, _ = argsMap["threadId"].(string)
 	}
 	args.OutputPath = filepath.Join(dir, jobID+".host-output")
+	var consult *ConsultReservation
+	stateRoot := opt.StateRoot
+	if stateRoot == "" {
+		stateRoot = filepath.Dir(filepath.Dir(dir))
+	}
+	var projectKey, consultSession, consultQuestionHash string
+	var consultEffort string
+	job.Get("consultProjectKey", &projectKey)
+	if projectKey != "" {
+		job.Get("consultSession", &consultSession)
+		job.Get("consultQuestionSHA256", &consultQuestionHash)
+		job.Get("repoRoot", &args.Cwd)
+		job.Get("model", &args.Model)
+		job.Get("effort", &consultEffort)
+		reservation, readErr := loadConsultReservation(stateRoot, projectKey, jobID, generation, consultSession, args.Cwd, consultQuestionHash, "codex", args.Model, consultEffort)
+		if readErr != nil {
+			return finishHostError(path, jobID, generation, token, "CONSULT_INVALID", "Consult reservation is invalid")
+		}
+		canonical, canonErr := ledger.GitTopLevel(args.Cwd)
+		requested, absErr := filepath.Abs(args.Cwd)
+		if canonErr != nil || absErr != nil || filepath.Clean(canonical) != filepath.Clean(requested) {
+			return finishHostError(path, jobID, generation, token, "CONSULT_INVALID", "Consult repository root is not canonical")
+		}
+		consult = reservation
+		never := "never"
+		args.Name, args.Sandbox, args.ApprovalPolicy, args.Consult = "codex", "read-only", &never, true
+		entry := ConfigEntry{Key: "model_reasoning_effort", Value: consultEffort}
+		if config, ok := args.Config.(OrderedObject); ok {
+			args.Config = append(config, entry)
+		} else if args.Config == nil {
+			args.Config = OrderedObject{entry}
+		} else {
+			return finishHostError(path, jobID, generation, token, "CONSULT_INVALID", "Consult reasoning effort is invalid")
+		}
+		args.OutputPath = filepath.Join(dir, jobID+".consult-last-message")
+	}
 	if args.Cwd == "" {
 		job.Get("repoRoot", &args.Cwd)
 		if args.Cwd == "" {
@@ -140,14 +209,22 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 			_ = os.RemoveAll(jobTempDir)
 		}
 	}()
+	if consult != nil {
+		if err = atomicWrite(args.OutputPath, nil); err != nil {
+			return finishHostError(path, jobID, generation, token, "CONSULT_INVALID", "Consult staging file is unavailable")
+		}
+	}
 	agent := launch.Agent
 	if agent == "" {
 		agent = "codex"
 	}
+	if consult != nil && (agent != "codex" || launch.Name != "codex") {
+		return finishHostError(path, jobID, generation, token, "CONSULT_INVALID", "Consult reservation requires Codex")
+	}
 	var route, phase string
 	job.Get("route", &route)
 	job.Get("phase", &phase)
-	research := route == "research" && phase == "operation" && agent == "codex"
+	research := consult == nil && route == "research" && phase == "operation" && agent == "codex"
 	if research && repoRoot == "" {
 		job.Get("repoRoot", &repoRoot)
 	}
@@ -231,13 +308,44 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 			return nil, lockErr
 		}
 	}
-	childEnv := []string{"PURSER_WORKER=1"}
-	stateRoot := opt.StateRoot
-	if stateRoot == "" {
-		stateRoot = filepath.Dir(filepath.Dir(dir))
+	if _, deferred := job.values["notBefore"]; deferred {
+		var value string
+		job.Get("notBefore", &value)
+		notBefore, parseErr := time.Parse(time.RFC3339Nano, value)
+		if parseErr != nil || time.Until(notBefore) > contextio.CodexQuotaWaitLimit+contextio.CodexQuotaResetMargin {
+			return finishHostError(path, jobID, generation, token, "CODEX_FAILED", "Invalid Codex quota wait time: notBefore must be a UTC timestamp no more than 61 minutes in the future")
+		}
+		released, releaseErr := releaseQuotaAdmission(stateRoot, jobID)
+		if releaseErr != nil {
+			return finishHostError(path, jobID, generation, token, "ADMISSION_BASELINE_UNAVAILABLE", releaseErr.Error())
+		}
+		if released {
+			leaseQueued = true
+			if err = UpdateFenced(path, generation, token, []string{"QUEUED"}, func(job *Record) error {
+				return job.Set("leaseQueued", true)
+			}); err != nil {
+				return nil, err
+			}
+		}
+		for delay := time.Until(notBefore); delay > 0; delay = time.Until(notBefore) {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					return finishHostStartError(dir, jobID, generation, token, cancelled.Load(), ctx.Err(), ctx.Err())
+				}
+				return map[string]any{"status": "ok"}, nil
+			case <-timer.C:
+			}
+		}
 	}
+	childEnv := []string{"PURSER_WORKER=1"}
 	var maintenanceRun *MaintenanceTestRun
-	marker, markerErr := os.ReadFile(filepath.Join(stateRoot, "maintenance", "jobs", jobID+".json"))
+	marker, markerErr := []byte(nil), os.ErrNotExist
+	if consult == nil {
+		marker, markerErr = os.ReadFile(filepath.Join(stateRoot, "maintenance", "jobs", jobID+".json"))
+	}
 	if markerErr == nil {
 		maintenanceRun = &MaintenanceTestRun{}
 		if json.Unmarshal(marker, maintenanceRun) != nil || maintenanceRun.JobID != jobID {
@@ -256,7 +364,7 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 	} else if !errors.Is(markerErr, os.ErrNotExist) {
 		return nil, markerErr
 	}
-	if !research && (worktreePath != "" || argsMap["worktree"] == true) {
+	if consult == nil && !research && (worktreePath != "" || argsMap["worktree"] == true) {
 		stateRoot := opt.StateRoot
 		if stateRoot == "" {
 			stateRoot = filepath.Dir(filepath.Dir(dir))
@@ -309,6 +417,9 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 				return finishHostError(path, jobID, generation, token, "WORKTREE_SNAPSHOT_FAILED", fmt.Sprintf("Worktree snapshot could not be created: resolving Git top-level: %v", err))
 			}
 			relativeCWD, _ = filepath.Rel(repoRoot, requested)
+			if relativeCWD == ".." || strings.HasPrefix(relativeCWD, ".."+string(filepath.Separator)) {
+				relativeCWD = ""
+			}
 			snapshot, createErr := ledger.CreateJobWorktree(repoRoot, jobID, filepath.Join(stateRoot, "wt"))
 			if createErr != nil {
 				return finishHostError(path, jobID, generation, token, "WORKTREE_SNAPSHOT_FAILED", fmt.Sprintf("Worktree snapshot could not be created: creating Git worktree snapshot: %v", createErr))
@@ -413,7 +524,15 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 			prompt += fmt.Sprintf("\nThe repository at %s is readable but must not be modified. Repo-relative paths in this task refer to that root. Write output files in the scratch working directory: %s.", repoRoot, args.Cwd)
 		}
 	}
-	if agent == "codex" {
+	if quotaResume {
+		var config struct{ Cwd string }
+		if !job.Get("threadId", &args.ThreadID) || args.ThreadID == "" || !job.Get("threadConfig", &config) || config.Cwd == "" {
+			return finishHostError(path, jobID, generation, token, "RECOVERY_RESUME_FAILED", "Codex quota resume is missing its original thread or working directory")
+		}
+		args.Name, args.Cwd = "codex-reply", config.Cwd
+		prompt = "Continue the task in this thread and working directory. You were interrupted by the Codex usage limit."
+	}
+	if agent == "codex" && consult == nil {
 		stateRoot := opt.StateRoot
 		if stateRoot == "" {
 			stateRoot = filepath.Dir(filepath.Dir(dir))
@@ -423,7 +542,7 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 			return finishHostError(path, jobID, generation, token, "CODEX_FAILED", "Codex Go cache is busy")
 		}
 		defer cacheUser()
-		jobTempDir = filepath.Join(stateRoot, "cache", "tmp", jobID)
+		tempDir := filepath.Join(stateRoot, "cache", "tmp", jobID)
 		var writableRoots []any
 		if research {
 			writableRoots = append(writableRoots, args.Cwd)
@@ -431,14 +550,17 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 			writableRoots = append(writableRoots, worktreePath)
 		}
 		protectedRoot := ""
-		if research {
+		if research || worktreePath != "" {
 			protectedRoot = repoRoot
 		}
-		if err = configureCodexGoCache(&args, &childEnv, stateRoot, jobTempDir, writableRoots, research, protectedRoot); err != nil {
-			return finishHostError(path, jobID, generation, token, "CODEX_FAILED", "Codex Go cache directory is unavailable")
+		if err = configureCodexGoCache(&args, &childEnv, stateRoot, tempDir, writableRoots, research, protectedRoot); err != nil {
+			return finishHostError(path, jobID, generation, token, "CODEX_FAILED", "Codex sandbox setup failed: "+err.Error())
 		}
-		if research && args.Sandbox == "read-only" {
-			jobTempDir = ""
+		if !research || args.Sandbox != "read-only" {
+			jobTempDir = tempDir
+		}
+		if args.worktree && !quotaResume && replyWorktreeChanged {
+			prompt = fmt.Sprintf("Your working directory is now %s. Any previous worktree is no longer available for this job, so edit files only inside the current working directory.\n\n%s", args.Cwd, prompt)
 		}
 	}
 	if launch.CodexBin != nil {
@@ -460,7 +582,9 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 		childEnv = append(childEnv, "PWD="+args.Cwd)
 	}
 	var commandArgs []string
-	if agent == "codex" {
+	if agent == "codex" && consult != nil {
+		commandArgs, err = BuildCodexCommand(args)
+	} else if agent == "codex" {
 		commandArgs, err = BuildCodexCommand(args)
 	} else {
 		configArgs, configErr := FlattenConfig(args.Config)
@@ -494,7 +618,7 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 	}
 	if leaseQueued {
 		root := filepath.Dir(filepath.Dir(dir))
-		if err = WaitForQueuedBaseline(ctx, root, jobID, time.Second); err != nil {
+		if err = WaitForQueuedBaseline(ctx, root, jobID, time.Second, quotaResume); err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				_ = finishJob(dir, jobID, "TIMED_OUT", "DEADLINE_EXCEEDED", nil, "Codex deadline exceeded", float64(time.Now().UnixNano())/1e9, hostFinishOptions(generation, token))
 				return map[string]any{"status": "ok"}, nil
@@ -536,6 +660,10 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 		now = float64(time.Now().UnixNano()) / 1e9
 		_ = job.Set("state", "RUNNING")
 		_ = job.Set("startedAt", now)
+		if _, deferred := job.values["notBefore"]; deferred {
+			job.Delete("notBefore")
+			job.Delete("message")
+		}
 		err = Write(path, job)
 	}
 	if releaseErr := lock.Release(); err == nil {
@@ -551,6 +679,7 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 	}
 	var result EventResult
 	var failureEvidence map[string]any
+	var quotaLimitHit bool
 	var exitCode int
 	for {
 		command := proc.Hide(exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...))
@@ -699,11 +828,13 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 			job, err = Read(path)
 			if err == nil {
 				_ = job.Set("exitCode", exitCode)
-				events := stream.Events()
-				if evidence := TestEvidence(events); len(evidence) > 0 {
-					_ = job.Set("testEvidence", evidence)
+				if consult == nil {
+					events := stream.Events()
+					if evidence := TestEvidence(events); len(evidence) > 0 {
+						_ = job.Set("testEvidence", evidence)
+					}
+					_ = job.Set("testEvidenceFailed", TestEvidenceFailed(events))
 				}
-				_ = job.Set("testEvidenceFailed", TestEvidenceFailed(events))
 				err = Write(path, job)
 			}
 			if releaseErr := lock.Release(); err == nil {
@@ -714,6 +845,9 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 			return nil, err
 		}
 		result = stream.Result(cancelled.Load() || ctx.Err() != nil, exitCode, stderr.String())
+		if consult != nil {
+			break
+		}
 		if cancelled.Load() || ctx.Err() != nil {
 			break
 		}
@@ -752,6 +886,15 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 		}
 		failureEvidence = LaunchFailureEvidence(agent, stream.Events(), stderr.String(), true,
 			numberOr(activity["stdoutBytes"], 0) > 0, hostOutputHasData(args.OutputPath), &exitCode)
+		quotaLimitHit = agent == "codex" && result.Status != "success" && exitCode != 0 &&
+			codexUsageLimit.MatchString(result.Failure+"\n"+stderr.String())
+		if quotaLimitHit {
+			failureEvidence["type"] = "CREDIT_EXHAUSTED"
+			failureEvidence["noWorkProof"] = false
+			if result.ThreadID == "" {
+				result.ThreadID = args.ThreadID
+			}
+		}
 		if result.MissingCompletion {
 			notes := boundedOpenCodeNotes(result.Notes)
 			failureEvidence["missingCompletion"] = map[string]any{
@@ -781,6 +924,33 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 		if cancelled.Load() || ctx.Err() != nil {
 			break
 		}
+	}
+	if consult != nil {
+		data, readErr := os.ReadFile(args.OutputPath)
+		status := "complete"
+		jobState, code, message := "SUCCEEDED", "", ""
+		if cancelled.Load() || ctx.Err() != nil || result.Status != "success" || exitCode != 0 || result.ThreadID == "" || readErr != nil || len(data) == 0 {
+			status, jobState, code, message = "failed", "FAILED", "CONSULT_PARTIAL", "Consult did not complete; any available answer is partial"
+			if cancelled.Load() || ctx.Err() != nil {
+				status = "partial"
+			}
+			if readErr != nil {
+				data = nil
+			}
+		}
+		if err = publishConsult(stateRoot, *consult, data, status); err != nil {
+			return finishHostError(path, jobID, generation, token, "CONSULT_PUBLISH_FAILED", "Consult answer could not be published")
+		}
+		err = finishJob(dir, jobID, jobState, code, nil, message, float64(time.Now().UnixNano())/1e9, hostFinishOptions(generation, token))
+		if err != nil {
+			_ = os.Remove(filepath.Join(stateRoot, "projects", consult.ProjectKey, "consults", consult.Job, "metadata.json"))
+		}
+		close(terminal)
+		time.Sleep(200 * time.Millisecond)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "ok"}, nil
 	}
 	if result.ThreadID != "" {
 		configArgs, configErr := FlattenConfig(args.Config)
@@ -833,6 +1003,22 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 			}
 		} else {
 			message = "Codex failed: " + message
+		}
+		if quotaLimitHit {
+			now := time.Now().UTC()
+			reset, eligible := quotaLimitReset(now)
+			if eligible && !quotaResume && result.ThreadID != "" && (args.ThreadID == "" || result.ThreadID == args.ThreadID) {
+				err = requeueQuotaResume(path, generation, token, reset, now, deadline)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"status": "quota_queued"}, nil
+			}
+			if !reset.IsZero() {
+				message += ". Codex quota resets at " + reset.UTC().Format("2006-01-02 15:04:05 UTC")
+			} else {
+				message += ". Codex quota reset time is unavailable from the quota snapshot"
+			}
 		}
 		code := "CODEX_FAILED"
 		if attempts, valid := recoveryInteger(job, "capacityRetryAttempts"); valid && attempts >= 2 &&
@@ -1182,6 +1368,23 @@ func maintenanceGoTests(ctx context.Context, worktree, scope, outputPath string,
 }
 
 func configureCodexGoCache(args *LaunchArgs, childEnv *[]string, stateRoot, jobTempDir string, writableRoots []any, research bool, protectedRoot string) error {
+	worktreeJob := !research && len(writableRoots) != 0
+	if worktreeJob {
+		worktree := writableRoots[0].(string)
+		cwd, err := resolvedPath(args.Cwd)
+		if err != nil || !pathWithin(worktree, cwd) || pathWithin(worktree, protectedRoot) {
+			return errors.New("worker working directory or worktree can expose the main checkout")
+		}
+		if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
+			return errors.New("worker working directory is unavailable")
+		}
+		args.worktree = true
+		if args.Sandbox != "read-only" {
+			args.Sandbox = "workspace-write"
+		}
+		never := "never"
+		args.ApprovalPolicy = &never
+	}
 	// Enable research writes only after all writable paths pass the overlap checks.
 	if research {
 		args.Sandbox = "read-only"
@@ -1228,7 +1431,7 @@ func configureCodexGoCache(args *LaunchArgs, childEnv *[]string, stateRoot, jobT
 	}
 	if configDir, err := os.UserConfigDir(); err == nil {
 		telemetryDir := filepath.Join(configDir, "go", "telemetry")
-		if info, err := os.Stat(telemetryDir); err == nil && info.IsDir() {
+		if info, err := os.Stat(telemetryDir); err == nil && info.IsDir() && (!worktreeJob || !pathsOverlap(protectedRoot, telemetryDir)) {
 			writableRoots = append(writableRoots, telemetryDir)
 		}
 	}
@@ -1240,6 +1443,14 @@ func configureCodexGoCache(args *LaunchArgs, childEnv *[]string, stateRoot, jobT
 			if value, ok := root.(string); ok && pathsOverlap(protectedRoot, value) {
 				return nil
 			}
+		}
+	}
+	if worktreeJob {
+		if pathsOverlap(protectedRoot, jobTempDir) {
+			return errors.New("job temp directory overlaps the main checkout")
+		}
+		if os.Getenv("GOCACHE") == "" && pathsOverlap(protectedRoot, filepath.Join(stateRoot, "cache", "go-build")) {
+			return errors.New("Go cache directory overlaps the main checkout")
 		}
 	}
 	if err := os.MkdirAll(jobTempDir, 0700); err != nil {
@@ -1282,12 +1493,18 @@ func configureCodexGoCache(args *LaunchArgs, childEnv *[]string, stateRoot, jobT
 			delete(config, key)
 		}
 	}
+	if worktreeJob {
+		delete(config, "sandbox_mode")
+		delete(config, "approval_policy")
+	}
 	if len(writableRoots) > 0 {
 		workspace := map[string]any{"writable_roots": writableRoots}
-		if research {
-			workspace["network_access"] = true
+		if research || worktreeJob {
 			workspace["exclude_slash_tmp"] = true
 			workspace["exclude_tmpdir_env_var"] = true
+		}
+		if research {
+			workspace["network_access"] = true
 			args.Sandbox = "workspace-write"
 		}
 		config["sandbox_workspace_write"] = workspace
@@ -1324,6 +1541,13 @@ func resolvedPath(path string) (string, error) {
 			path = resolved
 			for index := len(suffix) - 1; index >= 0; index-- {
 				path = filepath.Join(path, suffix[index])
+			}
+			if runtime.GOOS == "windows" {
+				if strings.HasPrefix(path, `\\?\UNC\`) {
+					path = `\\` + strings.TrimPrefix(path, `\\?\UNC\`)
+				} else if volume := filepath.VolumeName(path); len(volume) == 6 && strings.HasPrefix(volume, `\\?\`) && volume[5] == ':' {
+					path = path[4:]
+				}
 			}
 			return filepath.Clean(path), nil
 		} else if !os.IsNotExist(err) {

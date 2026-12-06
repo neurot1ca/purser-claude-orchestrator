@@ -377,9 +377,11 @@
         "cwd": "__ROOT__/wt/20a269724f0b",
         "model": null,
         "config_args": [
+          "sandbox_workspace_write.exclude_slash_tmp=true",
+          "sandbox_workspace_write.exclude_tmpdir_env_var=true",
           "sandbox_workspace_write.writable_roots=[\"__ROOT__/wt/20a269724f0b\", \"__ROOT__/cache/tmp/20a269724f0b04802f855e07aaa61be3384ef99adbf9cd023f7adca1c0df1bc3\"]"
         ],
-        "sandbox": null,
+        "sandbox": "workspace-write",
         "agent": "codex",
         "worktreePath": "__ROOT__/wt/20a269724f0b",
         "snapshot": "ea42c9862edb8fabb6bcce8ef2917ee385a677a9",

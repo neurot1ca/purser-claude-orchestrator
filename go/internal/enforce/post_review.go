@@ -100,7 +100,16 @@ func schedulePostReview(repoRoot string, pending map[string]any, bundle map[stri
 		gate = review.GateDecision{Reason: review.NoDelta}
 	}
 	if implementationNoDelta {
-		bundle["findings"] = appendPostFinding(bundle["findings"], "IMPLEMENTATION_NO_DELTA", "Implementation job produced no change in its worktree; check whether the worker wrote outside the tracked files.")
+		findings, _ := bundle["findings"].([]any)
+		for _, finding := range findings {
+			if mapValue(finding)["code"] == mainCheckoutChangedCode {
+				gate.Reason = mainCheckoutChangedCode
+				break
+			}
+		}
+		if gate.Reason == review.NoDelta {
+			bundle["findings"] = appendPostFinding(bundle["findings"], "IMPLEMENTATION_NO_DELTA", "Implementation job produced no change in its worktree; check whether the worker wrote outside the tracked files.")
+		}
 	}
 	if phase == "plan" {
 		gate = review.GateDecision{Reason: review.PhasePlan}

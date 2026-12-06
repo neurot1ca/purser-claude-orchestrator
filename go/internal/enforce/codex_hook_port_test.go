@@ -707,7 +707,7 @@ func TestCodexHookPortQuotaGateWindowsAndOverride(t *testing.T) {
 		if tc.window != "" {
 			quota = map[string]any{tc.window + "_used_pct": tc.used, tc.window + "_resets_at": "2026-09-24T15:00:00Z"}
 		}
-		decision := decideFallbackPre(parsed, "session", nil, nil, quota, nil, time.Now())
+		decision := decideFallbackPre(parsed, "session", nil, nil, quota, nil, time.Now(), false)
 		if tc.deny && (decision.Action != "deny" || decision.Code != "LOW_CODEX_QUOTA" || !strings.Contains(decision.Message, tc.window) || !strings.Contains(decision.Message, fmt.Sprintf("%g%%", tc.used))) || !tc.deny && decision.Action != "continue" {
 			t.Fatalf("quota gate = %#v", decision)
 		}
@@ -720,7 +720,7 @@ func TestCodexHookPortQuotaGateWindowsAndOverride(t *testing.T) {
 		}
 	}
 	reason = "user_override"
-	if got := decideFallbackPre(parsed, "session", nil, nil, map[string]any{"5h_used_pct": float64(92), "5h_resets_at": "2026-09-24T15:00:00Z"}, nil, time.Now()); got.Action != "continue" {
+	if got := decideFallbackPre(parsed, "session", nil, nil, map[string]any{"5h_used_pct": float64(92), "5h_resets_at": "2026-09-24T15:00:00Z"}, nil, time.Now(), false); got.Action != "continue" {
 		t.Fatalf("no-fallback user override denied: %#v", got)
 	}
 }
@@ -880,6 +880,65 @@ func TestCodexHookPortQuotaBeforePending(t *testing.T) {
 		if denied != tc.deny || isFile(mustPendingPath(t, state, call)) == tc.deny {
 			t.Fatalf("quota ordering: response=%#v deny=%v", response, tc.deny)
 		}
+	}
+}
+
+func TestCodexStartQuotaDeferral(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		used     float64
+		reset    time.Duration
+		reason   string
+		deferJob bool
+		deny     bool
+	}{
+		{"at_threshold", 95, 60 * time.Minute, "new_task", true, false},
+		{"below_threshold", 94, 60 * time.Minute, "new_task", false, true},
+		{"reset_too_far", 95, 61 * time.Minute, "new_task", false, true},
+		{"override", 95, 60 * time.Minute, "user_override", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, state := codexHookPortWorkspace(t)
+			now := time.Now().UTC()
+			reset := now.Add(tc.reset).Truncate(time.Second)
+			path := filepath.Join(os.Getenv("CODEX_HOME"), "sessions", now.Format("2006"), now.Format("01"), now.Format("02"), "rollout-quota.jsonl")
+			mustPostTest(t, writeAsyncObject(path, map[string]any{"timestamp": now.Format(time.RFC3339Nano), "payload": map[string]any{"rate_limits": map[string]any{
+				"primary":   map[string]any{"window_minutes": 300, "used_percent": tc.used, "resets_at": reset.Unix()},
+				"secondary": map[string]any{"window_minutes": 10080, "used_percent": 20, "resets_at": now.Add(24 * time.Hour).Unix()},
+			}}}))
+			call := codexHookPortCall(repo, "quota-start", "mcp__codex-main__codex_start",
+				"ORCH|task=quota-start|phase=implementation|route=subtle|reason="+tc.reason+"|scope=scope\nDo work.")
+			response, err := Pre(call, state)
+			mustPostTest(t, err)
+			hook := mapValue(response["hookSpecificOutput"])
+			wantReset := ""
+			if tc.deferJob {
+				wantReset = reset.Format(time.RFC3339)
+			}
+			if denied := strings.Contains(stringValue(hook["permissionDecisionReason"]), "LOW_CODEX_QUOTA"); denied != tc.deny ||
+				stringValue(mapValue(hook["updatedInput"])["quotaResetAt"]) != wantReset {
+				t.Fatalf("quota deferral: %#v", response)
+			}
+			if tc.deferJob {
+				pending, err := readAsyncObject(mustPendingPath(t, state, call))
+				mustPostTest(t, err)
+				store := lease.New(filepath.Join(state, "projects", stringValue(pending["project_key"])))
+				if admitted := store.Acquire("other-owner", "other-task", []string{"scope"}, lease.AcquireOptions{}, float64(time.Now().UnixNano())/1e9); admitted.Status != "OK" {
+					t.Fatalf("deferred start blocked another admission: %#v", admitted)
+				}
+				call["hook_event_name"] = "PostToolUse"
+				call["tool_response"] = map[string]any{"structuredContent": map[string]any{
+					"jobId": jobHash(stringValue(mapValue(hook["updatedInput"])["call"])), "state": "QUEUED", "quotaResetAt": wantReset,
+				}}
+				receipt, err := postStart(call, state)
+				mustPostTest(t, err)
+				data, err := json.Marshal(receipt)
+				mustPostTest(t, err)
+				if !strings.Contains(string(data), reset.Format("2006-01-02 15:04:05 UTC")+" and starts automatically") {
+					t.Fatalf("queued start receipt: %s", data)
+				}
+			}
+		})
 	}
 }
 

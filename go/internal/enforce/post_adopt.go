@@ -45,7 +45,7 @@ func adoptMainCheckout(root string, pending, delta, inspection map[string]any) (
 		if f["code"] == "MAIN_CHECKOUT_STATUS_UNKNOWN" {
 			return nil, ""
 		}
-		if f["code"] == "MAIN_CHECKOUT_CHANGED_DURING_WORKTREE_JOB" {
+		if f["code"] == mainCheckoutChangedCode {
 			finding = f
 		}
 	}

@@ -67,14 +67,18 @@ func TestRunHostCapacityRetries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := scratch(t)
+			worktree := filepath.Join(root, "worktree")
+			repo := filepath.Join(root, "repo")
 			dir := filepath.Join(root, "codex_exec_mcp", "jobs")
-			if err := os.MkdirAll(dir, 0700); err != nil {
-				t.Fatal(err)
+			for _, directory := range []string{dir, worktree, repo} {
+				if err := os.MkdirAll(directory, 0700); err != nil {
+					t.Fatal(err)
+				}
 			}
 			fields := map[string]any{
 				"jobId": hostTestID, "state": "QUEUED", "generation": 1, "ownershipToken": "owner",
 				"signalToken": "signal", "deadlineAt": float64(time.Now().Add(time.Minute).UnixNano()) / 1e9,
-				"threadId": "original-thread", "worktreePath": root, "repoRoot": root,
+				"threadId": "original-thread", "worktreePath": worktree, "repoRoot": repo,
 			}
 			if tc.prior != nil {
 				fields["capacityRetryAttempts"] = tc.prior
@@ -83,7 +87,7 @@ func TestRunHostCapacityRetries(t *testing.T) {
 			prompt := "exact UTF-8: café 雪\n"
 			writeHostTestJSON(t, filepath.Join(dir, hostTestID+".launch"), map[string]any{
 				"name": "codex-reply", "agent": "codex", "args": map[string]any{
-					"cwd": root, "prompt": prompt, "model": "fixed-model", "threadId": "original-thread",
+					"cwd": worktree, "prompt": prompt, "model": "fixed-model", "threadId": "original-thread",
 					"config": map[string]any{"model_reasoning_effort": "high"},
 				},
 			})

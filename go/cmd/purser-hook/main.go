@@ -11,9 +11,11 @@ import (
 	"purser-hook/internal/contextio"
 	"purser-hook/internal/enforce"
 	"purser-hook/internal/hookactivity"
+	"purser-hook/internal/jobs"
 )
 
 func main() {
+	jobs.QuotaRecoveryLauncher = launchHostDir
 	if len(os.Args) > 1 && os.Args[1] == "claude-work" {
 		os.Exit(claudeWorkMain())
 	}
@@ -157,6 +159,7 @@ func main() {
 		handleSessionStart(event)
 		observeClaudeWork(event)
 	case "UserPromptSubmit":
+		wireConsultStarter()
 		if output := contextio.UserPromptSubmit(event, started); len(output) > 0 {
 			if written, err := os.Stdout.Write(output); err == nil && written == len(output) {
 				contextio.RecordAdviceWritten(event, output)

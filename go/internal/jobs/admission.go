@@ -174,7 +174,7 @@ func markHandAppliedJob(stateRoot, jobID string) {
 // BindQueuedBaseline binds fresh review evidence once the async index exists and
 // the queued scope lease has been promoted. A missing index or inactive lease
 // returns false so the host can keep waiting as the Python worker does.
-func BindQueuedBaseline(runtimeRoot, jobID string) (bool, error) {
+func BindQueuedBaseline(runtimeRoot, jobID string, preserve bool) (bool, error) {
 	indexPath := filepath.Join(runtimeRoot, "async_jobs", jobID+".json")
 	indexBytes, err := os.ReadFile(indexPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -217,6 +217,20 @@ func BindQueuedBaseline(runtimeRoot, jobID string) (bool, error) {
 		return false, errors.New("queued job ownership is unavailable")
 	}
 	projectRoot := filepath.Join(runtimeRoot, "projects", projectKey)
+	if preserve {
+		baseline, _ := pending["baseline"].(map[string]any)
+		taskID, _ := pending["task_id"].(string)
+		if baseline["status"] != ledger.OK || taskID == "" {
+			return false, errors.New("original admission baseline is unavailable")
+		}
+	}
+	taskID, _ := pending["task_id"].(string)
+	admitted := lease.New(projectRoot).Acquire(owner, taskID, scope, lease.AcquireOptions{
+		JobID: &jobID, QueueConflict: true, ResumeReleased: true, ReadOnly: len(scope) == 0,
+	}, float64(time.Now().UnixNano())/1e9)
+	if admitted.Status != "OK" {
+		return false, fmt.Errorf("quota resume admission: %s", admitted.Code)
+	}
 	ReleaseHandAppliedBlockers(runtimeRoot, projectRoot, scope)
 	state, err := lease.New(projectRoot).OwnerState(owner, float64(time.Now().UnixNano())/1e9)
 	if err != nil {
@@ -225,8 +239,11 @@ func BindQueuedBaseline(runtimeRoot, jobID string) (bool, error) {
 	if state != "ACTIVE" {
 		return false, nil
 	}
+	if preserve {
+		return true, nil
+	}
 	repoRoot, repoOK := pending["repo_root"].(string)
-	taskID, taskOK := pending["task_id"].(string)
+	_, taskOK := pending["task_id"].(string)
 	if !repoOK || !taskOK {
 		return false, errors.New("queued job ownership is unavailable")
 	}
@@ -266,14 +283,14 @@ func BindQueuedBaseline(runtimeRoot, jobID string) (bool, error) {
 
 // WaitForQueuedBaseline retries while the index is being created or the lease
 // is still queued. The caller's job deadline should bound ctx.
-func WaitForQueuedBaseline(ctx context.Context, runtimeRoot, jobID string, interval time.Duration) error {
+func WaitForQueuedBaseline(ctx context.Context, runtimeRoot, jobID string, interval time.Duration, preserve bool) error {
 	if interval <= 0 {
 		interval = time.Second
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		ready, err := BindQueuedBaseline(runtimeRoot, jobID)
+		ready, err := BindQueuedBaseline(runtimeRoot, jobID, preserve)
 		if err != nil {
 			return err
 		}

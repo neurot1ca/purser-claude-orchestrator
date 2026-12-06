@@ -20,6 +20,9 @@ type RecoverOptions struct {
 	Replace func(stateRoot, jobID string, job *Record, now float64) string
 }
 
+// QuotaRecoveryLauncher is the detached host launcher supplied by the executable.
+var QuotaRecoveryLauncher func(stateRoot, dir, jobID string, generation int64, token string) error
+
 // RecoverJob classifies whether a durable async job may be replaced.
 func RecoverJob(stateRoot, jobID string, now float64, opt RecoverOptions) string {
 	dir := filepath.Join(stateRoot, "codex_exec_mcp", "jobs")
@@ -54,7 +57,16 @@ func RecoverJob(stateRoot, jobID string, now float64, opt RecoverOptions) string
 	if consumed && state != "RUNNING" {
 		return "UNCHANGED"
 	}
-	if truthy(values["leaseQueued"]) && state == "QUEUED" && !truthy(values["hostPid"]) {
+	if project, _ := values["consultProjectKey"].(string); project != "" && state == "QUEUED" {
+		return "UNCONFIRMED" // A consult is never replaced or resumed.
+	}
+	quotaQueued := state == "QUEUED" && values["notBefore"] != nil
+	if quotaQueued && opt.LaunchHost == nil && QuotaRecoveryLauncher != nil {
+		opt.LaunchHost = func(dir, id string, generation int64, token string) error {
+			return QuotaRecoveryLauncher(stateRoot, dir, id, generation, token)
+		}
+	}
+	if (truthy(values["leaseQueued"]) || quotaQueued) && state == "QUEUED" && !truthy(values["hostPid"]) {
 		if _, supervised := values["treeReceipt"]; supervised {
 			if stopped, _ := recordedTreeStopped(dir, job); !stopped {
 				return "UNCONFIRMED"
@@ -64,6 +76,12 @@ func RecoverJob(stateRoot, jobID string, now float64, opt RecoverOptions) string
 			_ = lock.Release()
 			lock = nil
 			return recoverTimedOut(dir, jobID, now)
+		}
+		if quotaQueued {
+			lastLaunch := numberOr(values["quotaHostLaunchAt"], numberOr(values["acceptedAt"], 0))
+			if now-lastLaunch < hostAcknowledgementTimeout.Seconds() {
+				return "UNCHANGED"
+			}
 		}
 		return runReplacement(opt, stateRoot, jobID, job, now)
 	}
@@ -106,6 +124,17 @@ func RecoverJob(stateRoot, jobID string, now float64, opt RecoverOptions) string
 			return "UNCONFIRMED"
 		}
 	}
+	if project, _ := values["consultProjectKey"].(string); project != "" {
+		generation, valid := recoveryInteger(job, "generation")
+		var token string
+		job.Get("ownershipToken", &token)
+		if !valid || token == "" {
+			return "UNCONFIRMED"
+		}
+		_ = lock.Release()
+		lock = nil
+		return settleInterruptedConsult(stateRoot, jobID, job, generation, token, now)
+	}
 	if state == "RUNNING" {
 		if deadline, ok := number(values["deadlineAt"]); ok && now >= deadline {
 			_ = lock.Release()
@@ -135,6 +164,14 @@ func RecoverJob(stateRoot, jobID string, now float64, opt RecoverOptions) string
 	}
 	if consumed {
 		return "UNCHANGED"
+	}
+	if quotaQueued {
+		if deadline, ok := number(values["deadlineAt"]); ok && now >= deadline {
+			_ = lock.Release()
+			lock = nil
+			return recoverTimedOut(dir, jobID, now)
+		}
+		return runReplacement(opt, stateRoot, jobID, job, now)
 	}
 	if opt.LaunchHost == nil && opt.Replace == nil {
 		generation, valid := recoveryInteger(job, "generation")

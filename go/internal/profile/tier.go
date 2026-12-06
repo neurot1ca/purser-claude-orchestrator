@@ -107,6 +107,7 @@ func validateTier(tier string, data map[string]any, order *tierKeyOrder) Tier {
 	} else {
 		known["mechanical"] = true
 		known["fallback"] = true
+		known["advisor"] = true
 	}
 	for _, key := range orderedKeys(data, order, "") {
 		if !known[key] {

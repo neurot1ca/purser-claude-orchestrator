@@ -274,6 +274,16 @@ func projectJobBoard(root, projectKey string, now time.Time) (string, []string, 
 		if applied && jobState != "FAILED" {
 			state = "done"
 		}
+		if j["consultProjectKey"] != nil || j["consultQuestionSHA256"] != nil {
+			review, apply = "skipped", "n/a"
+			if jobState == "SUCCEEDED" {
+				state = "done"
+			} else if jobState == "FAILED" || jobState == "TIMED_OUT" || jobState == "CANCELLED" {
+				state = "failed"
+			} else {
+				state = "running"
+			}
+		}
 		if j["discarded"] == true {
 			state, review, apply = "discarded", "—", "—"
 		}

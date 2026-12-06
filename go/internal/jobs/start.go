@@ -62,6 +62,7 @@ func Start(stateRoot string, args map[string]any, opt StartOptions) (map[string]
 	}
 	var thread map[string]any
 	var sendBackFrom *Record
+	var previousWorktree string
 	if req.Mode == "reply" {
 		id, ok := args["threadId"].(string)
 		if !ok {
@@ -72,6 +73,7 @@ func Start(stateRoot string, args map[string]any, opt StartOptions) (map[string]
 			return startFailure("UNKNOWN_THREAD", "Thread is unknown to this server"), nil, nil
 		}
 		retired := false
+		previousWorktree = nonemptyString(thread["worktreePath"])
 		if worktree := nonemptyString(thread["worktreePath"]); worktree != "" {
 			isRetiring, retirementErr := retention.IsWorktreeRetiring(stateRoot, worktree)
 			info, worktreeErr := os.Stat(worktree)
@@ -195,10 +197,23 @@ func Start(stateRoot string, args map[string]any, opt StartOptions) (map[string]
 		}
 		return nil, nil, err
 	}
-	accepted := float64(time.Now().UnixNano()) / 1e9
+	now := time.Now().UTC()
+	accepted := float64(now.UnixNano()) / 1e9
 	job := map[string]any{"jobId": req.JobID, "call": req.Call, "state": "QUEUED", "acceptedAt": accepted, "deadlineAt": accepted + req.TimeoutSeconds, "signalToken": hex.EncodeToString(signal[:]), "generation": 1, "ownershipToken": hex.EncodeToString(owner[:])}
+	if reset, err := time.Parse(time.RFC3339Nano, nonemptyString(args["quotaResetAt"])); req.Agent == "codex" && err == nil && reset.Sub(now) <= contextio.CodexQuotaWaitLimit {
+		notBefore := reset.Add(contextio.CodexQuotaResetMargin)
+		if notBefore.After(now) {
+			job["notBefore"] = notBefore.UTC().Format(time.RFC3339Nano)
+			job["quotaResetAt"] = reset.UTC().Format(time.RFC3339Nano)
+			job["message"] = contextio.CodexQuotaWaitMessage(reset)
+			job["deadlineAt"] = accepted + req.TimeoutSeconds + notBefore.Sub(now).Seconds()
+		}
+	}
 	if req.Mode == "reply" {
 		job["threadId"] = nonemptyString(args["threadId"])
+		if req.Agent == "codex" && !sameWorktree(previousWorktree, nonemptyString(thread["worktreePath"])) {
+			job["replyWorktreeChanged"] = true
+		}
 	}
 	planRepository := ""
 	if thread != nil {

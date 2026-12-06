@@ -42,6 +42,7 @@ type AdmissionResult struct {
 
 // AcquireOptions mirrors the optional arguments accepted by Python ScopeLeases.acquire.
 type AcquireOptions struct {
+	ResumeReleased bool
 	JobID          *string
 	TimeoutSeconds float64
 	ReadOnly       bool
@@ -73,6 +74,7 @@ func (s *Store) Acquire(ownerKey, taskID string, scope []string, options Acquire
 		changed := s.expire(value, now)
 		changed = s.promote(value, now) || changed
 		owners := value["owners"].(map[string]any)
+		resuming := false
 		if priorRaw, exists := owners[ownerKey]; exists {
 			prior := priorRaw.(map[string]any)
 			if (prior["state"] == "ACTIVE" || prior["state"] == "QUEUED") && prior["task_id"] == taskID &&
@@ -83,8 +85,14 @@ func (s *Store) Acquire(ownerKey, taskID string, scope []string, options Acquire
 				}
 				return changed
 			}
-			result = AdmissionResult{"UNKNOWN", "LEASE_OWNER_CONFLICT", ""}
-			return changed
+			if options.ResumeReleased && prior["state"] == "RELEASED" && options.JobID != nil &&
+				prior["job_id"] == *options.JobID && prior["task_id"] == taskID &&
+				sameScope(prior["scope"].([]any), scope) {
+				resuming = true
+			} else {
+				result = AdmissionResult{"UNKNOWN", "LEASE_OWNER_CONFLICT", ""}
+				return changed
+			}
 		}
 		var jobID any
 		if options.JobID != nil {
@@ -102,6 +110,9 @@ func (s *Store) Acquire(ownerKey, taskID string, scope []string, options Acquire
 			sort.Strings(keys)
 		}
 		for _, key := range keys {
+			if resuming && key == ownerKey {
+				continue
+			}
 			other := owners[key].(map[string]any)
 			if (other["state"] == "ACTIVE" || other["state"] == "QUEUED") &&
 				scopesOverlap(toAnyScope(scope), other["scope"].([]any)) {
@@ -153,8 +164,10 @@ func (s *Store) Acquire(ownerKey, taskID string, scope []string, options Acquire
 			}
 			owner["retention_after"] = now + timeout + 7*24*60*60
 		}
-		ownerKeys, _ := value[ownerOrderKey].([]string)
-		value[ownerOrderKey] = append(ownerKeys, ownerKey)
+		if !resuming {
+			ownerKeys, _ := value[ownerOrderKey].([]string)
+			value[ownerOrderKey] = append(ownerKeys, ownerKey)
+		}
 		owners[ownerKey] = owner
 		return true
 	})

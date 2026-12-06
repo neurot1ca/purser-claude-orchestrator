@@ -95,6 +95,9 @@ func refreshCatalog(state, repository string) error {
 		return nil
 	}
 	if date, err := mechanicalInventoryDate(state); err == nil && date == snapshot.Date {
+		if err := enforce.ReconcileMechanicalInventory(state, ids, snapshot.Date); err != nil {
+			return fmt.Errorf("reconcile mechanical inventory: %w", err)
+		}
 		return bootstrapIfUnmeasured(state)
 	}
 	if err := enforce.ReconcileMechanicalInventory(state, ids, snapshot.Date); err != nil {

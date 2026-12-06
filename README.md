@@ -141,9 +141,12 @@ The job board tracks this project's worker jobs and Claude subagents. In Claude 
 | `/purser:init` | Set up Purser roles and optional project trust and profile. |
 | `/purser:optimize` | Inspect plugin, skill and MCP server use and prompt loads in recent sessions. |
 | `/purser:plan` | Ask the configured coder for a read-only, evidence-based implementation plan. |
+| `/purser:consult <question>` | Ask an independent, read-only Codex advisor and get a link to its full answer. |
 | `/purser:reviewer` | Choose a reviewer from the installed agents, or turn it off. |
 
-The bundled `codex-orchestrator` skill supplies delegation and review guidance alongside these nine commands.
+`/purser:consult` sends the question exactly as typed to an independent, read-only advisor. By default, Purser uses the newest visible Codex Astra model at `xhigh` effort, falling back to `high`; set an `[advisor]` table in the project roles file to override it. The answer has no length cap and is written to a file that Purser links when ready. Claude does not read or rephrase it.
+
+The bundled `codex-orchestrator` skill supplies delegation and review guidance alongside these ten commands.
 
 ## How Purser compares
 

@@ -82,6 +82,10 @@ func (maintenanceJobs) Start(ctx context.Context, state string, args map[string]
 	hook, _ := pre["hookSpecificOutput"].(map[string]any)
 	effective, _ := hook["updatedInput"].(map[string]any)
 	if hook["permissionDecision"] == "deny" || effective == nil || effective["worktree"] != true {
+		reason, _ := hook["permissionDecisionReason"].(string)
+		if reason != "" {
+			return nil, fmt.Errorf("maintenance admission denied: %s", reason)
+		}
 		return nil, errors.New("maintenance admission denied or enforcement input unavailable")
 	}
 	call, _ := effective["call"].(string)

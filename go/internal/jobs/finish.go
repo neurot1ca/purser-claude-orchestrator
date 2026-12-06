@@ -240,6 +240,10 @@ func resultJob(dir, id string, now float64, opt ResultOptions) map[string]any {
 	if state == "QUEUED" || state == "RUNNING" {
 		value["next"] = waiter.JobNext(id)
 		keys = append(keys, "next")
+		if state == "QUEUED" && m["notBefore"] != nil {
+			value["message"] = m["message"]
+			keys = append(keys, "message")
+		}
 	}
 	root := opt.StateRoot
 	if root == "" {
