@@ -207,10 +207,11 @@ func TestPruneClaudeWorkReplacementAtCountLimit(t *testing.T) {
 		putFile(t, path, []byte("old"), now.Add(-20*time.Minute).Unix())
 		replacing = path
 	}
-	oldRemove := removeRetainedFile
-	t.Cleanup(func() { removeRetainedFile = oldRemove })
+	oldNow, oldRemove := claudeWorkNow, removeRetainedFile
+	t.Cleanup(func() { claudeWorkNow, removeRetainedFile = oldNow, oldRemove })
+	claudeWorkNow = func() time.Time { return now }
 	removeRetainedFile = func(string) error { t.Fatal("replacement attempted to evict a record"); return nil }
-	if !PruneClaudeWork(root, now, 4, replacing, time.Now().Add(time.Second)) {
+	if !PruneClaudeWork(root, now, 4, replacing, now.Add(time.Second)) {
 		t.Fatal("replacement at count limit was rejected")
 	}
 	entries, err := os.ReadDir(root)
