@@ -3,6 +3,11 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.265 — 2026-12-06
+
+- **Changed:** Init applies the chosen setup without a final confirmation, asks its questions in fewer rounds with smaller detection output, and offers OpenCode with a paid DeepSeek model as the coder when an OpenCode Go or paid Zen subscription is detected.
+- **Fixed:** Check no longer warns that a project's `[fallback]` coder section is unknown.
+
 ## 0.1.264 — 2026-12-03
 
 - **Fixed:** Init resolves short OpenCode model names and orders OpenCode role options by subscription: OpenCode Go first, then paid OpenCode Zen, otherwise the free models.

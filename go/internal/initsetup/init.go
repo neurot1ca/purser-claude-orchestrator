@@ -33,6 +33,7 @@ type options struct {
 	detect, list, plan, apply, concise, trust, scaffold, jsonOutput                                   bool
 	coder, model, fallbackAgent, fallbackModel, mode, effort, reviewer, reviewerModel, reviewerEffort string
 	resolvedModel                                                                                     string
+	fallbackModelFamily                                                                               string
 	maintenance, mechanical, autoCompact, applyPermission                                             *bool
 }
 
@@ -211,7 +212,10 @@ func Run(stdout, stderr io.Writer, args []string) int {
 			return printError(stderr, e)
 		}
 		compactDetection(value, auth)
-		return writeIndented(stdout, value)
+		if json.NewEncoder(stdout).Encode(value) != nil {
+			return 1
+		}
+		return 0
 	}
 	if o.list {
 		value, e := listModels(o.coder)
@@ -261,38 +265,6 @@ func agentCommandName(name string) string {
 	return name
 }
 
-func agent(name string) map[string]any {
-	p := executable(agentCommandName(name))
-	if name == "opencode" {
-		if prefix, e := jobs.ResolveAgentPrefix(name, nil); e == nil && len(prefix) > 0 {
-			p = prefix[0]
-		}
-	}
-	if p == "" {
-		return map[string]any{"available": false, "path": nil, "version": nil}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, p, "--version")
-	if name == "cursor" {
-		cmd = cursorCommand(ctx, p, "--version")
-	}
-	proc.Hide(cmd)
-	proc.ConfigureNoWindow(cmd)
-	proc.ConfigureProcessTreeKill(cmd)
-	var b bytes.Buffer
-	cmd.Stdout = &b
-	cmd.Stderr = &b
-	version := any(nil)
-	if cmd.Run() == nil {
-		v := strings.TrimSpace(b.String())
-		if v != "" {
-			version = v
-		}
-	}
-	return map[string]any{"available": true, "path": p, "version": version}
-}
-
 func detect(home, root string, auth ...func() (string, error)) (map[string]any, error) {
 	readAuth := sync.OnceValues(openCodeAuthList)
 	if len(auth) > 0 {
@@ -314,9 +286,7 @@ func detect(home, root string, auth ...func() (string, error)) (map[string]any, 
 	results := make(chan detection, len(names))
 	var probes sync.WaitGroup
 	for _, name := range names {
-		probes.Add(1)
-		go func(name string) {
-			defer probes.Done()
+		probes.Go(func() {
 			if name == "cursor" {
 				a := cursorAgent()
 				models, _ := a["models"].([]string)
@@ -327,14 +297,25 @@ func detect(home, root string, auth ...func() (string, error)) (map[string]any, 
 				results <- detection{name: name, agent: a, models: cursorModelFacts(models)}
 				return
 			}
-			a := agent(name)
+			available := executable(name) != ""
+			if name == "opencode" {
+				_, err := jobs.ResolveAgentPrefix(name, nil)
+				available = err == nil
+				if available {
+					probes.Go(func() { _, _ = readAuth() })
+				}
+			}
+			a := map[string]any{"available": available}
 			if name == "claude" {
 				results <- detection{name: name, agent: a}
 				return
 			}
-			listing := discoverModels(name, providers)
+			var listing discovered
+			if available {
+				listing = discoverModels(name, providers)
+			}
 			results <- detection{name: name, agent: a, models: listing.models, reason: listing.reason}
-		}(name)
+		})
 	}
 	probes.Wait()
 	close(results)
@@ -371,6 +352,9 @@ func detect(home, root string, auth ...func() (string, error)) (map[string]any, 
 						return priority(asString(listing.models[i]["id"])) < priority(asString(listing.models[j]["id"]))
 					})
 					a["options"] = modelOptions(name, listing.models, priority)
+					if id := paidDeepSeekModel(listing.models, priority); id != "" {
+						a["paid_deepseek_model"] = id
+					}
 				} else {
 					a["reason"] = listing.reason
 				}
@@ -439,6 +423,7 @@ func detect(home, root string, auth ...func() (string, error)) (map[string]any, 
 }
 
 const detectOptionLimit = 5
+const freeOpenCodeLabel = "Free OpenCode models (Purser races them)"
 
 func compactDetection(detected map[string]any, auth ...func() (string, error)) {
 	agents, _ := detected["agents"].(map[string]any)
@@ -454,33 +439,41 @@ func compactDetection(detected map[string]any, auth ...func() (string, error)) {
 				}
 			}
 			compactAgentDetection(agent, preferFirst)
+			delete(agent, "path")
+			delete(agent, "version")
+			delete(agent, "reason")
 		}
 	}
 	if options, ok := detected["reviewer_options"].([]map[string]any); ok {
-		detected["reviewer_options"] = compactReviewerOptions(options)
+		options = compactReviewerOptions(options)
+		for _, option := range options {
+			delete(option, "label")
+		}
+		detected["reviewer_options"] = options
 	}
 }
 
 func compactAgentDetection(agent map[string]any, preferFirst ...bool) {
-	models, _ := agent["models"].([]any)
-	if values, ok := agent["models"].([]string); ok {
-		models = stringsToAny(values)
-	}
-	if _, exists := agent["models"]; exists {
-		agent["model_count"] = len(models)
-		delete(agent, "models")
-	}
+	delete(agent, "models")
 	options, _ := agent["options"].([]any)
 	if len(options) > 0 {
-		agent["option_count"] = len(options)
 		selected := make([]any, 0, detectOptionLimit)
 		if len(preferFirst) > 0 && preferFirst[0] {
 			selected = append(selected, compactOption(options[0].(map[string]any)))
 			options = options[1:]
 		}
+		freeSelected := false
 		for _, option := range options {
 			m, _ := option.(map[string]any)
 			if m != nil && m["recommended"] == true {
+				selected = append(selected, compactOption(m))
+				freeSelected = m["label"] == freeOpenCodeLabel
+				break
+			}
+		}
+		for _, option := range options {
+			m := option.(map[string]any)
+			if m["label"] == freeOpenCodeLabel && !freeSelected {
 				selected = append(selected, compactOption(m))
 				break
 			}
@@ -490,7 +483,7 @@ func compactAgentDetection(agent map[string]any, preferFirst ...bool) {
 				break
 			}
 			m, _ := option.(map[string]any)
-			if m == nil || m["recommended"] == true {
+			if m == nil || m["recommended"] == true || m["label"] == freeOpenCodeLabel {
 				continue
 			}
 			selected = append(selected, compactOption(m))
@@ -505,12 +498,10 @@ func compactOption(option map[string]any) map[string]any {
 		if key == "models" {
 			if models, ok := value.([]string); ok && len(models) > detectOptionLimit {
 				copy[key] = models[:detectOptionLimit]
-				copy["model_count"] = len(models)
 				continue
 			}
 			if models, ok := value.([]any); ok && len(models) > detectOptionLimit {
 				copy[key] = models[:detectOptionLimit]
-				copy["model_count"] = len(models)
 				continue
 			}
 		}
@@ -971,7 +962,36 @@ func openCodeAuthList() (string, error) {
 	proc.ConfigureNoWindow(cmd)
 	proc.ConfigureProcessTreeKill(cmd)
 	raw, err := cmd.Output()
-	return string(raw), err
+	if err != nil {
+		return "", errors.New("OpenCode auth list failed")
+	}
+	var providers []string
+	for _, provider := range []string{"opencode-go", "opencode"} {
+		if authProviderListed(string(raw), provider) {
+			providers = append(providers, provider)
+		}
+	}
+	return strings.Join(providers, "\n"), nil
+}
+
+func paidDeepSeekModel(models []map[string]any, priority func(string) int) string {
+	var tiers [2][]string
+	for _, model := range models {
+		id := asString(model["id"])
+		_, name, _ := strings.Cut(id, "/")
+		if strings.HasSuffix(name, "-free") || name != "deepseek" && !strings.HasPrefix(name, "deepseek-") {
+			continue
+		}
+		if tier := priority(id); tier < len(tiers) {
+			tiers[tier] = append(tiers[tier], id)
+		}
+	}
+	for _, ids := range tiers {
+		if len(ids) > 0 {
+			return modelversion.NewestVersion(ids)
+		}
+	}
+	return ""
 }
 
 func resolveOpenCodeModel(requested string, models []map[string]any, authOutput string, authErr error) string {
@@ -1004,7 +1024,8 @@ func resolveOpenCodeModel(requested string, models []map[string]any, authOutput 
 }
 
 func shortOpenCodeModelMatch(id, requested string) bool {
-	model := strings.TrimSuffix(id, "-free")
+	_, model, _ := strings.Cut(id, "/")
+	model = strings.TrimSuffix(model, "-free")
 	return model == requested || strings.HasSuffix(model, "-"+requested)
 }
 
@@ -1114,7 +1135,7 @@ func modelOptions(agent string, models []map[string]any, priority ...func(string
 				break
 			}
 		}
-		out = append([]any{map[string]any{"label": "Free OpenCode models (Purser races them)", "models": free, "family": "opencode", "recommended": recommended}}, out...)
+		out = append([]any{map[string]any{"label": freeOpenCodeLabel, "models": free, "family": "opencode", "recommended": recommended}}, out...)
 	}
 	if len(priority) > 0 {
 		sort.SliceStable(out, func(i, j int) bool {
@@ -1148,6 +1169,15 @@ func resolveSelection(o *options, home string, auth ...func() (string, error)) e
 	if len(auth) > 0 {
 		readAuth = auth[0]
 	}
+	listings := map[string]discovered{}
+	list := func(agent string) discovered {
+		if listing, ok := listings[agent]; ok {
+			return listing
+		}
+		listing := discoverModels(agent, loadProviders(home))
+		listings[agent] = listing
+		return listing
+	}
 	if o.mode == "balanced" && o.coder != "codex" {
 		return errors.New("balanced mode has no reviewed policy for this coder")
 	}
@@ -1161,7 +1191,7 @@ func resolveSelection(o *options, home string, auth ...func() (string, error)) e
 		}
 	}
 	if o.mode == "manual" || o.mode == "maximum" || o.coder == "opencode" || o.coder == "agy" {
-		listing := discoverModels(o.coder, loadProviders(home))
+		listing := list(o.coder)
 		if len(listing.models) == 0 {
 			return fmt.Errorf("%s model listing unavailable: %s", o.coder, listing.reason)
 		}
@@ -1192,6 +1222,11 @@ func resolveSelection(o *options, home string, auth ...func() (string, error)) e
 				if len(levels) == 0 {
 					return fmt.Errorf("%s has no listed effort levels", want)
 				}
+				for _, allowed := range []string{"low", "medium", "high", "xhigh", "max", "ultra"} {
+					if contains(levels, allowed) {
+						o.effort = allowed
+					}
+				}
 			} else if o.coder == "codex" {
 				if !modelPattern.MatchString(want) || !oneOf(o.effort, "low", "medium", "high", "xhigh", "max", "ultra") {
 					return errors.New("listed Codex model or effort is invalid for Purser routes")
@@ -1211,22 +1246,30 @@ func resolveSelection(o *options, home string, auth ...func() (string, error)) e
 			if executable("claude") == "" || !strings.HasPrefix(o.fallbackModel, "claude-") {
 				return errors.New("fallback coder or model is not detected as working")
 			}
+			o.fallbackModelFamily = "anthropic"
 		} else {
-			listing := discoverModels(o.fallbackAgent, loadProviders(home))
+			listing := list(o.fallbackAgent)
 			found := false
 			for _, m := range listing.models {
 				if m["id"] == o.fallbackModel {
 					found = true
+					o.fallbackModelFamily = vendorFamily(asString(m["family"]))
 				}
 			}
 			if !found {
 				return errors.New("fallback coder or model is not detected as working")
 			}
+			switch o.fallbackAgent {
+			case "agy":
+				o.fallbackModelFamily = "google"
+			case "codex":
+				o.fallbackModelFamily = "openai"
+			}
 		}
 		if o.fallbackModel == o.model {
 			return errors.New("fallback model must differ from the primary coder model")
 		}
-		if fallbackFamily(o.fallbackAgent, o.fallbackModel) == "" {
+		if o.fallbackModelFamily == "" {
 			return errors.New("fallback model family is unavailable")
 		}
 	}
@@ -1241,7 +1284,7 @@ func resolveSelection(o *options, home string, auth ...func() (string, error)) e
 				return errors.New("selected Reviewer model is absent from cursor-agent models")
 			}
 		} else {
-			listing := discoverModels(o.reviewer, loadProviders(home))
+			listing := list(o.reviewer)
 			want := o.reviewerModel
 			if o.reviewer == "opencode" && !strings.Contains(want, "/") {
 				authOutput, authErr := readAuth()
@@ -1810,8 +1853,7 @@ func editConfig(text *string, values map[string]any, root string, o options, nl 
 		*text = upsert(*text, "mechanical", "opencode_enabled", v, nl)
 	}
 	if o.fallbackAgent != "" {
-		fam := fallbackFamily(o.fallbackAgent, o.fallbackModel)
-		f := map[string]any{"agent": o.fallbackAgent, "model": o.fallbackModel, "family": fam}
+		f := map[string]any{"agent": o.fallbackAgent, "model": o.fallbackModel, "family": o.fallbackModelFamily}
 		if o.fallbackAgent == "claude" {
 			f["effort"] = "medium"
 		}
@@ -1848,22 +1890,8 @@ func editConfig(text *string, values map[string]any, root string, o options, nl 
 			_ = json.Unmarshal(raw, &cfg)
 			routes, _ = cfg["routes"].(map[string]any)
 		} else if o.mode == "maximum" {
-			models := discoverModels("codex", loadProviders(mustHome())).models
-			effort := ""
-			order := []string{"low", "medium", "high", "xhigh", "max", "ultra"}
-			for _, m := range models {
-				if m["id"] == "gpt-6-astra" {
-					if levels, ok := m["efforts"].([]string); ok {
-						for _, allowed := range order {
-							if contains(levels, allowed) {
-								effort = allowed
-							}
-						}
-					}
-				}
-			}
 			for _, name := range routeNames(o.coder) {
-				routes[name] = map[string]any{"model": "gpt-6-astra", "effort": effort}
+				routes[name] = map[string]any{"model": "gpt-6-astra", "effort": o.effort}
 			}
 		} else if o.mode != "" || o.model != "" {
 			for _, name := range routeNames(o.coder) {
@@ -2110,10 +2138,7 @@ func atomicWrite(path string, content []byte, exclusive bool) (err error) {
 		return e
 	}
 	if exclusive {
-		if e = os.Link(tmp, path); e != nil {
-			return e
-		}
-		return nil
+		return fsretry.Retry(func() error { return os.Link(tmp, path) }, 2*time.Second)
 	}
 	return fsretry.Replace(tmp, path)
 }
@@ -2145,23 +2170,6 @@ func backup(path string, raw []byte) error {
 		}
 		return closeErr
 	}
-}
-func fallbackFamily(agent, model string) string {
-	if agent == "claude" {
-		return "anthropic"
-	}
-	if agent == "agy" {
-		return "google"
-	}
-	if agent == "codex" {
-		return "openai"
-	}
-	for _, m := range discoverModels(agent, loadProviders(mustHome())).models {
-		if m["id"] == model {
-			return vendorFamily(asString(m["family"]))
-		}
-	}
-	return ""
 }
 func reviewerExecutable(agent string) string {
 	if agent == "opencode" {

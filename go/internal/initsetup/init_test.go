@@ -301,8 +301,10 @@ func TestCompactDetectionBoundsCatalogsAndPayload(t *testing.T) {
 	if len(raw) >= 8*1024 {
 		t.Fatalf("compact detection is %d bytes, want under 8192", len(raw))
 	}
-	if _, exists := agent["models"]; exists || agent["model_count"] != 2000 {
-		t.Fatalf("full model catalog was not summarized: %#v", agent)
+	for _, key := range []string{"models", "path", "version", "model_count", "option_count"} {
+		if _, exists := agent[key]; exists {
+			t.Fatalf("unused %s in compact detection: %#v", key, agent)
+		}
 	}
 	gotOptions := agent["options"].([]any)
 	if len(gotOptions) != detectOptionLimit || gotOptions[0].(map[string]any)["recommended"] != true {
@@ -310,6 +312,39 @@ func TestCompactDetectionBoundsCatalogsAndPayload(t *testing.T) {
 	}
 	if got := len(detected["reviewer_options"].([]map[string]any)); got != detectOptionLimit {
 		t.Fatalf("reviewer options = %d, want %d", got, detectOptionLimit)
+	}
+}
+
+func TestInitCommandAppliesAnswersDirectly(t *testing.T) {
+	command, err := os.ReadFile(filepath.Join("..", "..", "..", "commands", "init.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := string(command)
+	apply := strings.Index(prompt, "run `init --apply --json --coder CODER --reviewer AGENT` directly")
+	check := strings.Index(prompt, "run the same bundled binary with `check`")
+	if apply < 0 || check <= apply || strings.Contains(prompt, "--plan") || strings.Contains(prompt, "confirmation") {
+		t.Fatal("init command must apply the selections directly, then run check")
+	}
+
+	_, root, restore := initTestEnvironment(t)
+	defer restore()
+	var output, stderr bytes.Buffer
+	args := []string{"--apply", "--json", "--coder", "claude", "--reviewer", "none", "--scaffold-profile"}
+	if code := Run(&output, &stderr, args); code != 0 {
+		t.Fatalf("direct apply returned %d: %s", code, stderr.String())
+	}
+	var result struct{ Status, Scope string }
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil || result.Status != "applied" || result.Scope != "project" {
+		t.Fatalf("direct apply returned %s: %v", output.String(), err)
+	}
+	for _, path := range []string{
+		profile.ProjectRolesPath(profile.StateRoot(), root),
+		filepath.Join(root, ".orchestrator", "profile.toml"),
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -21,6 +21,7 @@ func TestResolveOpenCodeModel(t *testing.T) {
 		want                        string
 	}{
 		{name: "Go auth wins over Zen", requested: "flash", authOutput: goAuthOutput + zenAuthOutput, want: "opencode-go/gemini-3.5-flash"},
+		{name: "providerless model id", requested: "gemini-3.5-flash", authOutput: goAuthOutput, want: "opencode-go/gemini-3.5-flash"},
 		{name: "Zen auth prefers paid", requested: "flash", authOutput: zenAuthOutput, want: "opencode/gemini-3.5-flash"},
 		{name: "listed Go is not auth", requested: "flash", want: "opencode/gemini-3.5-flash-free"},
 		{name: "explicit id", requested: "opencode/gemini-3.5-flash-free", authOutput: goAuthOutput, want: "opencode/gemini-3.5-flash-free"},
@@ -95,6 +96,34 @@ func TestOpenCodeRoleOptions(t *testing.T) {
 			compacted := agent["options"].([]any)
 			if got := compacted[0].(map[string]any)["models"].([]string)[0]; got != tt.want {
 				t.Fatalf("first compacted model = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPaidOpenCodeCoderDefault(t *testing.T) {
+	models := []map[string]any{
+		{"id": "opencode-go/deepseek-v4-flash"},
+		{"id": "opencode/deepseek-v4-pro"},
+		{"id": "opencode-go/deepseek-v4-pro"},
+		{"id": "opencode/deepseek-v99-free"},
+		{"id": "opencode-go/deepseek-v99-free"},
+		{"id": "opencode/big-pickle"},
+		{"id": "deepseek/deepseek-v99"},
+	}
+	for _, tt := range []struct {
+		name, auth, want string
+		err              error
+	}{
+		{name: "Go before Zen", auth: goAuthOutput + zenAuthOutput, want: "opencode-go/deepseek-v4-pro"},
+		{name: "Zen without Go", auth: zenAuthOutput, want: "opencode/deepseek-v4-pro"},
+		{name: "listed models without subscription"},
+		{name: "partial auth result", auth: goAuthOutput, err: errors.New("fake timeout")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			priority := func(id string) int { return openCodeModelTier(id, tt.auth, tt.err) }
+			if got := paidDeepSeekModel(models, priority); got != tt.want {
+				t.Fatalf("paid OpenCode coder model = %q, want %q", got, tt.want)
 			}
 		})
 	}
