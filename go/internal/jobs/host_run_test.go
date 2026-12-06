@@ -70,6 +70,11 @@ func TestHostFakeWorker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if capture := os.Getenv("PURSER_HOST_FAKE_STDIN_CAPTURE"); capture != "" {
+			if err := os.WriteFile(capture, prompt, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		_, _ = os.Stdout.WriteString("{\"type\": \"thread.started\", \"thread_id\": \"fake-thread\"}\r\n")
 		_, _ = os.Stdout.WriteString("{\"type\": \"turn.completed\"}\r\n")
 		if err := os.WriteFile(output, prompt, 0600); err != nil {
@@ -1540,6 +1545,54 @@ func TestResearchScratchAndSandboxStayOutsideRepository(t *testing.T) {
 	args.Cwd = repo
 	if err := configureCodexGoCache(&args, &childEnv, stateRoot, jobTempDir, []any{scratch}, true, repo); err != nil || args.Sandbox != "read-only" {
 		t.Fatalf("overlapping research sandbox = %q, error = %v", args.Sandbox, err)
+	}
+}
+
+func TestResearchPromptIdentifiesRepositoryAfterScratchRelocation(t *testing.T) {
+	isolateHostUserConfigDir(t)
+	t.Setenv("GOCACHE", "")
+	t.Setenv("GOTMPDIR", "")
+	t.Setenv("PURSER_HOST_FAKE_WORKER", "1")
+	t.Setenv("PURSER_HOST_FAKE_MODE", "stdin")
+	root := t.TempDir()
+	repo := filepath.Join(root, "repository")
+	stateRoot := filepath.Join(root, "state")
+	dir := filepath.Join(stateRoot, "codex_exec_mcp", "jobs")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeHostTestJSON(t, filepath.Join(dir, hostTestID+".json"), map[string]any{
+		"jobId": hostTestID, "state": "QUEUED", "generation": 1, "ownershipToken": "owner",
+		"signalToken": "signal", "deadlineAt": float64(time.Now().Add(time.Minute).UnixNano()) / 1e9,
+		"repoRoot": repo, "route": "research", "phase": "operation",
+	})
+	writeHostTestJSON(t, filepath.Join(dir, hostTestID+".launch"), map[string]any{
+		"name": "codex", "agent": "codex", "args": map[string]any{
+			"cwd": repo, "prompt": "inspect System/Second Brain/Runtime/brain_recall.py", "model": "gpt-test",
+		},
+	})
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := filepath.Join(root, "prompt.txt")
+	t.Setenv("PURSER_HOST_FAKE_STDIN_CAPTURE", capture)
+	options := HostOptions{StateRoot: stateRoot, WorkerCommand: func(args LaunchArgs) ([]string, error) {
+		return []string{executable, "-test.run=^TestHostFakeWorker$", "--", args.OutputPath}, nil
+	}}
+	if _, err := RunHostGeneration(dir, hostTestID, 1, "owner", options); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "inspect System/Second Brain/Runtime/brain_recall.py\nThe repository at " + repo + " is readable but must not be modified. Repo-relative paths in this task refer to that root. Write output files in the scratch working directory: " + filepath.Join(stateRoot, "research", hostTestID) + "."
+	if string(got) != want {
+		t.Fatalf("research prompt = %q, want %q", got, want)
 	}
 }
 

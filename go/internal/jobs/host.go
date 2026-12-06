@@ -398,6 +398,10 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 		if repoRoot == "" {
 			return finishHostError(path, jobID, generation, token, "CODEX_FAILED", "Research scratch must be outside the repository")
 		}
+		repoRoot, err = filepath.Abs(repoRoot)
+		if err != nil {
+			return finishHostError(path, jobID, generation, token, "CODEX_FAILED", "Research repository root is unavailable")
+		}
 		researchRoot := filepath.Join(stateRoot, "research")
 		if pathWithin(repoRoot, stateRoot) || pathsOverlap(repoRoot, filepath.Join(researchRoot, jobID)) {
 			args.Sandbox = "read-only"
@@ -406,6 +410,7 @@ func RunHostGeneration(dir, jobID string, generation int64, token string, option
 			if err != nil {
 				return finishHostError(path, jobID, generation, token, "CODEX_FAILED", "Research scratch directory is unavailable")
 			}
+			prompt += fmt.Sprintf("\nThe repository at %s is readable but must not be modified. Repo-relative paths in this task refer to that root. Write output files in the scratch working directory: %s.", repoRoot, args.Cwd)
 		}
 	}
 	if agent == "codex" {
