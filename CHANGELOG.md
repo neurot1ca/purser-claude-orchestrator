@@ -3,6 +3,10 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.267 — 2026-12-06
+
+- **Fixed:** When a local Second Brain is installed, the memory lookup for Codex worker briefs searches by the task text without the ORCH routing line and drops weak matches.
+
 ## 0.1.266 — 2026-12-06
 
 - **Added:** `/purser:consult <question>` sends your question, exactly as typed, to an independent read-only Codex advisor (newest Astra model by default) and links its full answer, with no length cap, when it is ready.
