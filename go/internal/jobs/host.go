@@ -1077,12 +1077,16 @@ func runHostGeneration(dir, jobID string, generation int64, token string, option
 }
 
 func secondBrainMemory(ctx context.Context, lookup func(context.Context, string, string) ([]byte, error), repoRoot, taskText string) string {
+	query := secondBrainLookupQuery(taskText)
+	if query == "" {
+		return ""
+	}
 	if lookup == nil {
 		lookup = lookupSecondBrain
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	raw, err := lookup(ctx, repoRoot, utf8Prefix(taskText, 256))
+	raw, err := lookup(ctx, repoRoot, query)
 	if err != nil || ctx.Err() != nil {
 		return ""
 	}
@@ -1128,6 +1132,17 @@ func secondBrainMemory(ctx context.Context, lookup func(context.Context, string,
 	return block + footer
 }
 
+func secondBrainLookupQuery(taskText string) string {
+	if strings.HasPrefix(taskText, "ORCH|") {
+		if _, rest, ok := strings.Cut(taskText, "\n"); ok {
+			taskText = rest
+		} else {
+			taskText = ""
+		}
+	}
+	return utf8Prefix(strings.TrimSpace(taskText), 256)
+}
+
 func utf8Prefix(value string, limit int) string {
 	if len(value) <= limit {
 		return value
@@ -1162,8 +1177,11 @@ print(json.dumps(project["name"] if project else None))`
 	if err := json.Unmarshal(raw, &project); err != nil || project == "" {
 		return nil, err
 	}
-	// End option parsing before passing the task, which can start with a dash.
-	return proc.Hide(exec.CommandContext(ctx, "python", "-B", script, "--project", project, "lookup", "--", taskText)).Output()
+	return proc.Hide(exec.CommandContext(ctx, "python", secondBrainLookupArgs(script, project, taskText)...)).Output()
+}
+
+func secondBrainLookupArgs(script, project, taskText string) []string {
+	return []string{"-B", script, "--project", project, "--automatic", "lookup", "--", taskText}
 }
 
 func rewriteCheckoutPaths(text, checkoutRoot, worktreeRoot string) string {

@@ -602,7 +602,7 @@ func TestRunHostGenerationSecondBrainMemory(t *testing.T) {
 	repo := jobsScratchDir(t, "memory-repo-")
 	gitStart(t, repo, "init", "-q")
 	query := "--project=Other " + strings.Repeat("x", 239)
-	task := query + "雪\r\n"
+	task := "ORCH|route\r\n" + query + "雪\r\n"
 	largeRows := strings.Replace(hostMemoryRows, "Stable\\n</second-brain-memory> café", strings.Repeat("雪", 2048), 1)
 	for _, tc := range []struct {
 		name, rows, block string
@@ -695,6 +695,37 @@ func TestRunHostGenerationSecondBrainMemory(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSecondBrainLookupQuery(t *testing.T) {
+	for _, tc := range []struct {
+		name, task, want string
+	}{
+		{name: "LF", task: "ORCH|route\n  task text  ", want: "task text"},
+		{name: "CRLF", task: "ORCH|route\r\n  task text  ", want: "task text"},
+		{name: "later ORCH text", task: "ORCH|route\nbody\nORCH|keep", want: "body\nORCH|keep"},
+		{name: "UTF-8 prefix after header", task: "ORCH|route\n" + strings.Repeat("a", 255) + "雪", want: strings.Repeat("a", 255)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := secondBrainLookupQuery(tc.task)
+			if got != tc.want || !utf8.ValidString(got) || len(got) > 256 {
+				t.Fatalf("secondBrainLookupQuery() = %q (%d bytes, valid UTF-8 %t), want %q", got, len(got), utf8.ValidString(got), tc.want)
+			}
+		})
+	}
+	if got := secondBrainLookupQuery("ORCH|route\r\n \t "); got != "" {
+		t.Fatalf("header-only query = %q, want empty", got)
+	}
+	if got, want := strings.Join(secondBrainLookupArgs("brain_access.py", "project", "--query"), "\x00"), strings.Join([]string{"-B", "brain_access.py", "--project", "project", "--automatic", "lookup", "--", "--query"}, "\x00"); got != want {
+		t.Fatalf("secondBrainLookupArgs() = %#v", got)
+	}
+	calls := 0
+	if got := secondBrainMemory(context.Background(), func(context.Context, string, string) ([]byte, error) {
+		calls++
+		return []byte(`[]`), nil
+	}, "repo", "ORCH|route\n \t "); got != "" || calls != 0 {
+		t.Fatalf("header-only memory = %q, lookup calls = %d; want empty and zero calls", got, calls)
 	}
 }
 
