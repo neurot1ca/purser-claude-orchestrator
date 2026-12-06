@@ -208,10 +208,26 @@ jobs:
           set -euo pipefail
           archive="purser-${VERSION}.zip"
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${archive}"
-          release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --method GET \
-            --jq "[.[] | select(.tag_name == env.TAG)] | first")"
+          release_json=""
+          lookup_succeeded=false
+          for attempt in 1 2 3 4 5 6; do
+            if candidate="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --method GET \
+              --jq "[.[] | select(.tag_name == env.TAG)] | first" 2>/dev/null)"; then
+              lookup_succeeded=true
+              release_json="$candidate"
+            fi
+            if [[ -n "$release_json" && "$release_json" != null ]]; then
+              break
+            fi
+            if [[ "$attempt" != 6 ]]; then
+              sleep 12
+            fi
+          done
           if [[ -z "$release_json" || "$release_json" == null ]]; then
-            echo "::error::No draft release found for tag $TAG"
+            echo "::error::No release found for tag $TAG after 6 lookup attempts (~60 seconds)"
+            if [[ "$lookup_succeeded" != true ]]; then
+              echo "::error::GitHub release lookup failed on every attempt"
+            fi
             exit 1
           fi
           if [[ "$(jq -r '.draft' <<<"$release_json")" != true ]]; then
