@@ -28,7 +28,7 @@ On any tool permission denial, stop that lifecycle step and report state `BLOCKE
 
 If `codex_wait` is unavailable (for example "No such tool available" after a plugin update without a restart), do not start the job again and do not wait another way. Return the job's actual nonterminal state with its `jobId`, thread, and `"blocker":"codex_wait unavailable; restart Claude Code, then collect with codex_wait or codex_result"`, even in foreground execution.
 
-Preserve `FULL`, unavailable, skipped, unknown, and hook-failure states exactly. Never turn them into `PASS`. When main Claude sends a repair prompt, use `codex_start(mode=reply)` on the existing worker thread with the same task and unchanged boundaries, wait for that repair job, and return its terminal identity and state. Main Claude collects its result once.
+Preserve `FULL`, unavailable, skipped, unknown, and hook-failure states exactly. Never turn them into `PASS`. When given a repair prompt and `threadId`, call `codex_start` with `mode=reply` on that existing worker thread, keeping task and thread identity and unchanged boundaries; wait and return terminal identity and state. Main Claude collects the repair result once.
 
 Read nothing beyond the tool results unless main Claude names a file. Never edit code, resolve conflicts, re-collect results, or pass `resolved:true`. Apart from repeating the same wait call as specified above, do not cancel, poll, or retry unless main Claude directs a permitted lifecycle action. If evidence is missing, inconsistent, or uncertain, preserve the state and report the blocker.
 

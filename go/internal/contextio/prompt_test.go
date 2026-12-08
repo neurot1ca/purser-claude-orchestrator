@@ -7,9 +7,12 @@ import (
 
 func TestFreshSessionNudgeWorkClassModels(t *testing.T) {
 	for _, want := range []string{
-		"runbook, release, CI rerun, measurement and known-cause fix sessions use model claude-sonnet-5-5 with effort medium",
-		"unknown-cause bug investigation and design sessions use model claude-opus-5-5 with effort medium",
-		"when the class is unclear, omit both so the session inherits this one",
+		"runbook, release, CI rerun, measurement and known-cause fix use claude-sonnet-5-5 at medium",
+		"unknown-cause bug investigation and design use claude-opus-5-5 at medium",
+		"when unclear, omit both so the session inherits this one",
+		"open a fresh session for code changes, bug investigations and multi-file work. Its first message must be short and self-contained: wanted result, repository and any open job or validation ID, decisions already made, remaining work, and what to report back.",
+		"check its result first: archive it with `archive_session` only if its work is committed or complete, nothing awaits the user, and no related job or validation is pending; otherwise leave it and tell the user.",
+		"Pass model and effort to `start_session` by work class:",
 	} {
 		if !strings.Contains(freshSessionNudgeText, want) {
 			t.Errorf("freshSessionNudgeText does not contain %q", want)
@@ -18,9 +21,9 @@ func TestFreshSessionNudgeWorkClassModels(t *testing.T) {
 }
 
 func TestSessionGuidanceIncludesFreshSessionFallback(t *testing.T) {
-	const fallback = "If `start_session` is unavailable or refuses to start, continue here through `purser:dispatcher`; never ask the user to start it, and continue accepted plan milestones without asking unless a real product or text decision is needed."
+	const fallback = "If `start_session` is unavailable or refuses, continue here through `purser:dispatcher`; never ask the user to start it, and continue accepted plan milestones without asking unless a real product or text decision is needed."
 	for name, guidance := range map[string]string{
-		"routing": routingGuidance,
+		"routing":             routingGuidance,
 		"fresh session nudge": freshSessionNudgeText,
 	} {
 		if !strings.Contains(guidance, fallback) {

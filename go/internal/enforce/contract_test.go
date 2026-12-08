@@ -81,6 +81,13 @@ func TestTaskContractRequirementsLabelAndMissingCriteria(t *testing.T) {
 			wantGround: true,
 		},
 		{
+			name:       "ORCH prompt with short objective context and failure criteria",
+			prompt:     "ORCH|task=example|phase=implementation|route=subtle|scope=go/internal/enforce/contract.go\nObjective: Ground worker prompts.\nVerified context: the parser requires an objective and acceptance criteria.\nAcceptance criteria:\n- Missing criteria remains ungrounded\n- Focused contract test passes",
+			wantObj:    "Ground worker prompts.",
+			wantCrit:   "Missing criteria remains ungrounded; Focused contract test passes",
+			wantGround: true,
+		},
+		{
 			name:       "criteria heading with numbered lines after objective paragraph",
 			prompt:     "Objective: preserve parser behavior\n\nCriteria:\n1. keep existing results\n2. parse numbered items",
 			wantObj:    "preserve parser behavior",
