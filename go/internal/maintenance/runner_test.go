@@ -436,8 +436,8 @@ func stageMaintenancePatch(t *testing.T, state, root string, fake *fakeJobs) {
 		t.Fatal(err)
 	}
 	run := jobs.MaintenanceTestRun{JobID: fake.jobID, BaselineHead: created["head"], BaselineSnapshot: created["snapshot"], Target: 90,
-		Before:     testcoverage.Evidence{Ecosystem: "go", Scope: "fixture", Flags: "offline", Status: "measured", Counts: testcoverage.Counts{Covered: 2, Executable: 4}},
-		After:      testcoverage.Evidence{Ecosystem: "go", Scope: "fixture", Flags: "offline", Status: "measured", Counts: testcoverage.Counts{Covered: 3, Executable: 4}},
+		Before:     testcoverage.Evidence{Ecosystem: "go", Scope: ".", Flags: "offline", Status: "measured", Counts: testcoverage.Counts{Covered: 2, Executable: 4}, LinesHash: "same-lines"},
+		After:      testcoverage.Evidence{Ecosystem: "go", Scope: ".", Flags: "offline", Status: "measured", Counts: testcoverage.Counts{Covered: 3, Executable: 4}, LinesHash: "same-lines"},
 		AddedTests: []string{"fixture/TestGenerated"}, ExecutedTests: []string{"fixture/TestGenerated"}, NewTests: 1, Revision: revision}
 	if target, ok := fake.started["coverage_target_pct"].(float64); ok {
 		run.Target = target
@@ -740,3 +740,29 @@ func TestRunnerUsesProjectCoderConfiguration(t *testing.T) {
 }
 
 func fileExists(path string) bool { _, err := os.Stat(path); return !errors.Is(err, os.ErrNotExist) }
+
+func TestMaintenanceFinalizerRequiresRecordedModule(t *testing.T) {
+	root, state := maintenancePatchRepo(t), maintenanceScratch(t)
+	fake := &fakeJobs{jobID: strings.Repeat("a", 64), started: map[string]any{}}
+	stageMaintenancePatch(t, state, root, fake)
+	path := filepath.Join(state, "codex_exec_mcp", "jobs", fake.jobID+".json")
+	job, err := jobs.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run jobs.MaintenanceTestRun
+	job.Get("maintenanceTests", &run)
+	baseline := maintenanceBaseline{head: run.BaselineHead, snapshot: run.BaselineSnapshot}
+	for _, module := range []string{"", "other"} {
+		run.Before.Scope, run.After.Scope = module, module
+		if err := job.Set("maintenanceTests", run); err != nil {
+			t.Fatal(err)
+		}
+		if err := jobs.Write(path, job); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := testPatchEvidence(state, root, fake.jobID, baseline, false); err == nil {
+			t.Fatalf("invalid selected module %q accepted", module)
+		}
+	}
+}

@@ -542,6 +542,9 @@ func followupHints(root, key, session, source, language string) string {
 			task = string([]rune(task)[:80])
 		}
 		state, _ := job["state"].(string)
+		if job["maintenance_test_job"] == true && job["maintenance_identity_source"] == "host" && job["maintenance_job_id"] == id {
+			continue
+		}
 		sameSession := prior == session
 		if !sameSession {
 			if source != "startup" && source != "resume" {

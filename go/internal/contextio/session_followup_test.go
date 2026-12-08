@@ -99,6 +99,30 @@ func TestFollowupHintsSurfacesRecentFinishedJob(t *testing.T) {
 	}
 }
 
+func TestFollowupHintsSuppressesHostRecordedMaintenanceJobOnly(t *testing.T) {
+	root, project, session := followupHintFixture(t, "FAILED", time.Now().UTC().Unix())
+	jobPath := filepath.Join(root, "codex_exec_mcp", "jobs", hashText("call")+".json")
+	data, err := os.ReadFile(jobPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var job map[string]any
+	if err = json.Unmarshal(data, &job); err != nil {
+		t.Fatal(err)
+	}
+	job["maintenance_test_job"] = true
+	job["maintenance_identity_source"] = "host"
+	job["maintenance_job_id"] = hashText("call")
+	writeSessionMaintenanceJSON(t, jobPath, job)
+	if got := followupHints(root, project, session, "startup", ""); got != "" {
+		t.Fatalf("host-recorded maintenance retrieval offered: %q", got)
+	}
+	root, project, session = followupHintFixture(t, "FAILED", time.Now().UTC().Unix())
+	if got := followupHints(root, project, session, "startup", ""); !strings.Contains(got, "Call codex_result") {
+		t.Fatalf("ordinary terminal job hint = %q", got)
+	}
+}
+
 func TestFollowupHintsSurfacesRunningJob(t *testing.T) {
 	root, project, session := followupHintFixture(t, "RUNNING", nil)
 	if got := followupHints(root, project, session, "startup", ""); !strings.Contains(got, "Call "+waiter.MCPCall(hashText("call"), "job")) {

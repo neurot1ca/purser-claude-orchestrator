@@ -30,16 +30,16 @@ func TestMaintenanceTestDeltaGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	identity := MaintenanceTestIdentity{JobID: "job-1", RecordedID: "job-1", RecordedBy: "host"}
+	identity := MaintenanceTestIdentity{JobID: "job-1", RecordedID: "job-1", RecordedBy: "host", Module: "."}
 	check := func(paths ...string) error {
 		t.Helper()
 		return ValidateMaintenanceTestDelta(root, map[string]any{"status": "OK", "baseline_head": baseline, "changed_paths": paths}, identity)
 	}
 	write("pkg/example_test.go", "package pkg\nimport \"testing\"\nfunc TestExample(t *testing.T) { if 1 != 1 { t.Error(\"bad\") } }\n")
+	write("pkg/production.go", "package pkg\n")
 	if err := check("pkg/example_test.go"); err != nil {
 		t.Fatalf("valid test delta rejected: %v", err)
 	}
-	write("pkg/production.go", "package pkg\n")
 	if err := check("pkg/production.go"); err == nil {
 		t.Fatal("production change accepted")
 	}
@@ -48,6 +48,11 @@ func TestMaintenanceTestDeltaGuards(t *testing.T) {
 		t.Fatal("untrusted maintenance identity accepted")
 	}
 	identity.RecordedBy = "host"
+	identity.Module = "pkg"
+	if err := check("outside/example_test.go"); err == nil {
+		t.Fatal("out-of-module test accepted")
+	}
+	identity.Module = "."
 	write("pkg/vacuous_test.go", "package pkg\nimport \"testing\"\nfunc TestVacuous(t *testing.T) { t.Skip(\"always\") }\n")
 	if err := check("pkg/vacuous_test.go"); err == nil {
 		t.Fatal("unconditional skipped test accepted")

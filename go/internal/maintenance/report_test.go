@@ -315,7 +315,7 @@ func TestTestGapCoverageUnknownPersistsLimitations(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(body), "Coverage unknown: unavailable tooling, unsupported suite, incomplete scope, or incompatible measurements; test writing skipped.") {
+	if err != nil || !strings.Contains(string(body), "Coverage unknown; test writing skipped. maintenance baseline coverage is unknown") {
 		t.Fatalf("missing coverage limitations: %s, error=%v", body, err)
 	}
 	reports := filepath.Join(MaintenanceDirectory(state, repo), "reports", "test-gaps")

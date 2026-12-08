@@ -5,6 +5,7 @@ package testcoverage
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,10 +14,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"purser-hook/internal/fsretry"
 	"purser-hook/internal/proc"
 )
 
@@ -31,12 +34,19 @@ type Counts struct {
 
 // Evidence binds counts to the exact measured scope and invocation contract.
 type Evidence struct {
-	Ecosystem string
-	Scope     string
-	Flags     string
-	Counts    Counts
-	Status    string
-	Raw       string `json:"-"`
+	Ecosystem   string
+	Scope       string
+	Flags       string
+	Counts      Counts
+	Status      string
+	Reason      string
+	GoPath      string
+	LinesHash   string
+	Tests       []string `json:"-"`
+	NotMeasured []string
+	Raw         string `json:"-"`
+	Duration    time.Duration
+	JSONOutput  string `json:"-"`
 }
 
 func Unknown(ecosystem, scope, flags string) Evidence {
@@ -47,6 +57,11 @@ func Unknown(ecosystem, scope, flags string) Evidence {
 // A line is covered when any intersecting block has a positive execution count.
 // This is a block-span line convention, not Go's statement coverage metric.
 func ParseGoCover(data []byte, root string) (Counts, error) {
+	counts, _, err := parseGoCover(data, root)
+	return counts, err
+}
+
+func parseGoCover(data []byte, root string) (Counts, []string, error) {
 	lines := map[string]map[int]bool{}
 	scanner := bufio.NewScanner(strings.NewReader(string(data)))
 	first := true
@@ -58,45 +73,46 @@ func ParseGoCover(data []byte, root string) (Counts, error) {
 		if first {
 			first = false
 			if line != "mode: set" && line != "mode: count" && line != "mode: atomic" {
-				return Counts{}, fmt.Errorf("invalid coverprofile mode")
+				return Counts{}, nil, fmt.Errorf("invalid coverprofile mode")
 			}
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 3 {
-			return Counts{}, fmt.Errorf("malformed coverprofile block")
+		if len(fields) < 3 {
+			return Counts{}, nil, fmt.Errorf("malformed coverprofile block")
 		}
-		separator := strings.LastIndex(fields[0], ":")
+		fileField := strings.Join(fields[:len(fields)-2], " ")
+		separator := strings.LastIndex(fileField, ":")
 		if separator <= 0 {
-			return Counts{}, fmt.Errorf("malformed coverprofile span")
+			return Counts{}, nil, fmt.Errorf("malformed coverprofile span")
 		}
-		fileName, positions := fields[0][:separator], fields[0][separator+1:]
+		fileName, positions := fileField[:separator], fileField[separator+1:]
 		match := coverPosition.FindStringSubmatch(positions)
 		if match == nil {
-			return Counts{}, fmt.Errorf("malformed coverprofile position")
+			return Counts{}, nil, fmt.Errorf("malformed coverprofile position")
 		}
 		var position [4]int
 		for i := range position {
 			n, err := strconv.Atoi(match[i+1])
 			if err != nil || n < 1 {
-				return Counts{}, fmt.Errorf("invalid coverprofile position")
+				return Counts{}, nil, fmt.Errorf("invalid coverprofile position")
 			}
 			position[i] = n
 		}
 		start, end := position[0], position[2]
-		count, err3 := strconv.Atoi(fields[2])
+		count, err3 := strconv.Atoi(fields[len(fields)-1])
 		if end < start || (end == start && position[3] < position[1]) || count < 0 || err3 != nil {
-			return Counts{}, fmt.Errorf("invalid coverprofile values")
+			return Counts{}, nil, fmt.Errorf("invalid coverprofile values")
 		}
-		statements, statementErr := strconv.Atoi(fields[1])
+		statements, statementErr := strconv.Atoi(fields[len(fields)-2])
 		if statementErr != nil || statements < 1 {
-			return Counts{}, fmt.Errorf("invalid coverprofile statement count")
+			return Counts{}, nil, fmt.Errorf("invalid coverprofile statement count")
 		}
 		file := filepath.Clean(strings.ReplaceAll(fileName, "\\", "/"))
 		if filepath.IsAbs(file) {
 			rel, err := filepath.Rel(root, file)
 			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return Counts{}, fmt.Errorf("coverprofile file outside scope")
+				return Counts{}, nil, fmt.Errorf("coverprofile file outside scope")
 			}
 			file = rel
 		}
@@ -113,14 +129,16 @@ func ParseGoCover(data []byte, root string) (Counts, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return Counts{}, err
+		return Counts{}, nil, err
 	}
 	if first || len(lines) == 0 {
-		return Counts{}, fmt.Errorf("incomplete coverprofile")
+		return Counts{}, nil, fmt.Errorf("incomplete coverprofile")
 	}
 	var result Counts
-	for _, fileLines := range lines {
-		for _, covered := range fileLines {
+	var executable []string
+	for file, fileLines := range lines {
+		for line, covered := range fileLines {
+			executable = append(executable, file+":"+strconv.Itoa(line))
 			result.Executable++
 			if covered {
 				result.Covered++
@@ -128,9 +146,10 @@ func ParseGoCover(data []byte, root string) (Counts, error) {
 		}
 	}
 	if result.Executable == 0 {
-		return Counts{}, fmt.Errorf("empty coverprofile scope")
+		return Counts{}, nil, fmt.Errorf("empty coverprofile scope")
 	}
-	return result, nil
+	sort.Strings(executable)
+	return result, executable, nil
 }
 
 func ParseLCOV(data []byte) (Counts, error) {
@@ -266,95 +285,34 @@ func ParsePythonJSON(data []byte) (Counts, error) {
 	return c, nil
 }
 
-const GoFlags = "go test -count=1 -coverprofile -mod=readonly; GOTOOLCHAIN=local; GOPROXY=off; GOSUMDB=off"
+const GoFlags = "go test -count=1 -timeout=0 -coverprofile -mod=readonly; GOTOOLCHAIN=local; GOPROXY=off; GOSUMDB=off"
 
-// RunGo runs the caller's fixed package scope offline. The workdir and
-// coverage output are resolved through absolute paths for Windows long paths.
-func RunGo(ctx context.Context, root string, packages []string, timeout time.Duration) Evidence {
-	packages = append([]string(nil), packages...)
-	for i := range packages {
-		packages[i] = strings.ReplaceAll(packages[i], "\\", "/")
-	}
-	scope := strings.Join(packages, " ")
-	result := Unknown("go", scope, GoFlags)
-	if len(packages) == 0 || timeout <= 0 {
+// MeasureGoModule selects one Go module in a mixed repository and measures it
+// with a single offline invocation. The returned selection can be reused after
+// the worker without rediscovery or resolving a different Go executable.
+func MeasureGoModule(ctx context.Context, root string, timeout time.Duration) Evidence {
+	result := Unknown("go", "", GoFlags)
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		result.Reason = "repository path cannot be resolved"
 		return result
 	}
 	goPath, err := exec.LookPath("go")
 	if err != nil {
+		result.Reason = "Go executable is unavailable"
 		return result
 	}
-	abs, err := filepath.Abs(root)
+	goPath, err = filepath.Abs(goPath)
 	if err != nil {
+		result.Reason = "Go executable path cannot be resolved"
 		return result
 	}
-	scratch := filepath.Join(abs, ".tmp", "testcoverage")
-	if err = os.MkdirAll(scratch, 0700); err != nil {
-		return result
-	}
-	profile, err := os.CreateTemp(scratch, "go-cover-*.out")
-	if err != nil {
-		return result
-	}
-	profilePath := profile.Name()
-	if profile.Close() != nil {
-		_ = os.Remove(profilePath)
-		return result
-	}
-	defer os.Remove(profilePath)
-	commandCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	args := []string{"test", "-count=1", "-coverprofile=" + profilePath, "-mod=readonly"}
-	args = append(args, packages...)
-	cmd := proc.Hide(exec.CommandContext(commandCtx, goPath, args...))
-	cmd.Dir = abs
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
-	proc.ConfigureProcessTreeKill(cmd)
-	if cmd.Run() != nil {
-		return result
-	}
-	data, err := os.ReadFile(profilePath)
-	if err != nil {
-		return result
-	}
-	counts, err := ParseGoCover(data, abs)
-	if err != nil {
-		return result
-	}
-	result.Counts, result.Status = counts, "measured"
-	result.Raw = string(data)
-	return result
-}
-
-func compatible(before, after Evidence) bool {
-	return before.Status == "measured" && after.Status == "measured" && before.Ecosystem == after.Ecosystem && before.Scope != "" && before.Scope == after.Scope && before.Flags != "" && before.Flags == after.Flags && before.Counts.Executable > 0 && before.Counts.Executable == after.Counts.Executable && before.Counts.Covered >= 0 && before.Counts.Covered <= before.Counts.Executable && after.Counts.Covered >= 0 && after.Counts.Covered <= after.Counts.Executable
-}
-
-func Compare(before, after Evidence) bool {
-	return compatible(before, after) && after.Counts.Covered > before.Counts.Covered
-}
-
-// CanWrite requires two successful host runs over an unchanged production scope
-// and denominator. Unsupported ecosystems stay unknown: parsing a historical
-// Python/JS artifact is insufficient evidence of a configured, runnable suite.
-func CanWrite(ctx context.Context, root string, timeout time.Duration) bool {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	before := MeasureProject(ctx, root, timeout)
-	if before.Status != "measured" {
-		return false
-	}
-	after := MeasureProject(ctx, root, timeout)
-	return compatible(before, after) && before.Counts == after.Counts
-}
-
-// MeasureProject measures every production ecosystem, returning unknown for incomplete scope.
-func MeasureProject(ctx context.Context, root string, timeout time.Duration) Evidence {
-	result := Unknown("go", "", GoFlags)
-	var files, modules []string
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	var modules []string
+	var other []string
+	var goSources []string
+	err = filepath.WalkDir(absRoot, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -367,30 +325,31 @@ func MeasureProject(ctx context.Context, root string, timeout time.Duration) Evi
 			return nil
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("unknown symlink scope")
+			other = append(other, "symlink:"+relativePath(absRoot, path))
+			return nil
+		}
+		if entry.Name() == "go.mod" {
+			modules = append(modules, filepath.Dir(path))
+			return nil
 		}
 		switch entry.Name() {
-		case "go.mod":
-			modules = append(modules, filepath.Dir(path))
 		case "package.json", "pyproject.toml", "setup.cfg", "Cargo.toml":
-			return fmt.Errorf("no validated local suite for production ecosystem")
+			other = append(other, relativePath(absRoot, path))
+			return nil
 		}
 		switch strings.ToLower(filepath.Ext(path)) {
-		case ".sh", ".py", ".js":
 		case ".go":
-			if !strings.HasSuffix(path, "_test.go") {
-				files = append(files, path)
-			}
-		case ".pyw", ".pyi", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".rs", ".rb", ".java", ".kt", ".c", ".cc", ".cpp", ".h", ".hpp", ".s", ".cs", ".php", ".swift", ".lua", ".bash", ".zsh", ".ps1", ".bat", ".cmd":
-			return fmt.Errorf("unmeasured production ecosystem")
+			goSources = append(goSources, path)
+		case ".py", ".pyw", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".rs", ".rb", ".java", ".kt", ".c", ".cc", ".cpp", ".h", ".hpp", ".s", ".cs", ".php", ".swift", ".lua", ".bash", ".zsh", ".ps1", ".bat", ".cmd", ".sh":
+			other = append(other, relativePath(absRoot, path))
 		case "":
-			file, err := os.Open(path)
-			if err != nil {
-				return err
+			f, openErr := os.Open(path)
+			if openErr != nil {
+				return openErr
 			}
 			var prefix [2]byte
-			n, readErr := file.Read(prefix[:])
-			closeErr := file.Close()
+			n, readErr := f.Read(prefix[:])
+			closeErr := f.Close()
 			if readErr != nil && readErr != io.EOF {
 				return readErr
 			}
@@ -398,51 +357,239 @@ func MeasureProject(ctx context.Context, root string, timeout time.Duration) Evi
 				return closeErr
 			}
 			if n == 2 && string(prefix[:]) == "#!" {
-				return fmt.Errorf("unmeasured script ecosystem")
+				other = append(other, relativePath(absRoot, path))
 			}
 		}
 		return nil
 	})
-	if err != nil || len(modules) != 1 || len(files) == 0 {
+	if err != nil {
+		result.Reason = "repository inventory failed: " + err.Error()
 		return result
 	}
-	for i, file := range files {
-		rel, err := filepath.Rel(modules[0], file)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	for i := range other {
+		other[i] = filepath.ToSlash(other[i])
+	}
+	sort.Strings(other)
+	result.NotMeasured = other
+	if len(modules) != 1 {
+		result.Reason = fmt.Sprintf("expected exactly one Go module, found %d", len(modules))
+		return result
+	}
+	module := modules[0]
+	moduleRel, err := filepath.Rel(absRoot, module)
+	if err != nil {
+		result.Reason = "Go module is outside repository"
+		return result
+	}
+	moduleRel = filepath.ToSlash(moduleRel)
+
+	for _, source := range goSources {
+		rel, relErr := filepath.Rel(module, source)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			other = append(other, relativePath(absRoot, source))
+		}
+	}
+	for i := range other {
+		other[i] = filepath.ToSlash(other[i])
+	}
+	sort.Strings(other)
+	return MeasureGoModuleAt(ctx, module, moduleRel, goPath, timeout, summarizeUnmeasured(other))
+}
+
+// MeasureGoModuleAt reuses a previously selected module and resolved Go tool.
+func MeasureGoModuleAt(ctx context.Context, module, scope, goPath string, timeout time.Duration, notMeasured []string) Evidence {
+	result := Unknown("go", scope, GoFlags+"; GOWORK=off; -json")
+	result.GoPath, result.NotMeasured = goPath, append([]string(nil), notMeasured...)
+	if goPath == "" {
+		result.Reason = "resolved Go executable is unavailable"
+		return result
+	}
+	return runGoEvidence(ctx, module, scope, goPath, timeout, result)
+}
+
+func relativePath(root, path string) string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(rel)
+}
+
+func runGoEvidence(ctx context.Context, module, scope, goPath string, timeout time.Duration, result Evidence) Evidence {
+	if timeout <= 0 {
+		result.Reason = "maintenance deadline expired before Go measurement"
+		return result
+	}
+	abs, err := filepath.Abs(module)
+	if err != nil {
+		result.Reason = "Go module path cannot be resolved"
+		return result
+	}
+	scratch := filepath.Join(abs, ".tmp", "testcoverage")
+	if err = os.MkdirAll(scratch, 0700); err != nil {
+		result.Reason = "coverage scratch unavailable: " + err.Error()
+		return result
+	}
+	profile, err := os.CreateTemp(scratch, "go-cover-*.out")
+	if err != nil {
+		result.Reason = "coverage file unavailable: " + err.Error()
+		return result
+	}
+	profilePath := profile.Name()
+	if profile.Close() != nil {
+		_ = os.Remove(profilePath)
+		result.Reason = "coverage file cannot be closed"
+		return result
+	}
+	defer os.Remove(profilePath)
+	commandCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	args := []string{"test", "-json", "-count=1", "-timeout=0", "-coverprofile=" + profilePath, "-mod=readonly", "./..."}
+	cmd := proc.Hide(exec.CommandContext(commandCtx, goPath, args...))
+	cmd.Dir = abs
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off")
+	proc.ConfigureProcessTreeKill(cmd)
+	started := time.Now()
+	output, runErr := cmd.Output()
+	result.Duration = time.Since(started)
+	if runErr != nil {
+		var stderr []byte
+		if exit, ok := runErr.(*exec.ExitError); ok {
+			stderr = exit.Stderr
+		}
+		result.Reason = "Go module cannot run offline with GOWORK=off: " + goFailure(output, stderr, runErr)
+		return result
+	}
+	var tests []string
+	decoder := json.NewDecoder(strings.NewReader(string(output)))
+	for {
+		var event struct{ Action, Package, Test string }
+		err = decoder.Decode(&event)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			result.Reason = "Go test emitted invalid JSON: " + err.Error()
 			return result
 		}
-		files[i] = filepath.ToSlash(rel)
+		if event.Action == "pass" && event.Test != "" && event.Package != "" && !strings.ContainsAny(event.Test, "/ \t\r\n") {
+			tests = append(tests, event.Package+"/"+event.Test)
+		}
 	}
-	result = RunGo(ctx, modules[0], []string{"./..."}, timeout)
-	module, err := filepath.Rel(root, modules[0])
+	tests = uniqueSorted(tests)
+	var data []byte
+	window := 2 * time.Second
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < window {
+		window = time.Until(deadline)
+	}
+	if err = fsretry.Retry(func() (readErr error) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		data, readErr = os.ReadFile(profilePath)
+		return readErr
+	}, window); err != nil {
+		result.Reason = "coverage profile unavailable: " + err.Error()
+		return result
+	}
+	counts, lines, err := parseGoCover(data, abs)
 	if err != nil {
-		return Unknown("go", "", GoFlags)
+		result.Reason = "invalid Go coverage profile: " + err.Error()
+		return result
 	}
-	result.Scope = filepath.ToSlash(module) + "\n" + strings.Join(files, "\n")
+	if len(tests) == 0 {
+		result.Reason = "Go coverage run reported no passing test identities"
+		return result
+	}
+	result.Counts, result.Status, result.Raw, result.Tests, result.JSONOutput = counts, "measured", string(data), tests, string(output)
+	hash := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	result.LinesHash = fmt.Sprintf("%x", hash[:])
 	return result
 }
 
-// Aggregate requires evidence for every production ecosystem and compatible
-// scope metadata within each before/after pair; percentages are never averaged.
-func Aggregate(expected []string, evidence []Evidence) (Counts, bool) {
-	byName := map[string]Evidence{}
-	for _, e := range evidence {
-		if e.Status != "measured" || e.Counts.Executable < 1 || e.Counts.Covered < 0 || e.Counts.Covered > e.Counts.Executable {
-			return Counts{}, false
+func uniqueSorted(values []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if !seen[value] {
+			seen[value] = true
+			out = append(out, value)
 		}
-		byName[e.Ecosystem] = e
 	}
-	if len(expected) == 0 {
-		return Counts{}, false
-	}
-	var total Counts
-	for _, name := range expected {
-		e, ok := byName[name]
-		if !ok {
-			return Counts{}, false
+	sort.Strings(out)
+	return out
+}
+
+func compatible(before, after Evidence) bool {
+	return before.Status == "measured" && after.Status == "measured" && before.Ecosystem == after.Ecosystem && before.Scope != "" && before.Scope == after.Scope && before.Flags != "" && before.Flags == after.Flags && before.Counts.Executable > 0 && before.Counts.Executable == after.Counts.Executable && before.Counts.Covered >= 0 && before.Counts.Covered <= before.Counts.Executable && after.Counts.Covered >= 0 && after.Counts.Covered <= after.Counts.Executable && (before.Ecosystem != "go" || before.LinesHash != "" && before.LinesHash == after.LinesHash && (before.GoPath == "" || before.GoPath == after.GoPath))
+}
+
+func Compare(before, after Evidence) bool {
+	return compatible(before, after) && after.Counts.Covered > before.Counts.Covered
+}
+
+// summarizeUnmeasured keeps repository size out of durable job records.
+func summarizeUnmeasured(paths []string) []string {
+	counts := map[string]int{}
+	for _, path := range paths {
+		language := "Other"
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".ts", ".tsx", ".mts", ".cts":
+			language = "TypeScript"
+		case ".js", ".jsx", ".mjs", ".cjs":
+			language = "JavaScript"
+		case ".py", ".pyw", ".pyi":
+			language = "Python"
+		case ".go":
+			language = "Go outside selected module"
+		case ".rs":
+			language = "Rust"
+		case ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd":
+			language = "Shell scripts"
 		}
-		total.Covered += e.Counts.Covered
-		total.Executable += e.Counts.Executable
+		switch filepath.Base(path) {
+		case "package.json":
+			language = "JavaScript"
+		case "pyproject.toml", "setup.cfg":
+			language = "Python"
+		case "Cargo.toml":
+			language = "Rust"
+		}
+		counts[language]++
 	}
-	return total, total.Executable > 0
+	var result []string
+	for language, count := range counts {
+		result = append(result, fmt.Sprintf("%s (%d files)", language, count))
+	}
+	sort.Strings(result)
+	return result
+}
+
+func goFailure(output, stderr []byte, failure error) string {
+	var details []string
+	decoder := json.NewDecoder(strings.NewReader(string(output)))
+	for {
+		var event struct{ Action, Package, Test, Output string }
+		if decoder.Decode(&event) != nil {
+			break
+		}
+		if event.Action == "fail" {
+			details = append(details, event.Package+"/"+event.Test)
+		}
+		if event.Action == "build-output" || event.Action == "output" && (strings.Contains(event.Output, "[build failed]") || strings.Contains(event.Output, "--- FAIL:")) {
+			details = append(details, strings.TrimSpace(event.Output))
+		}
+	}
+	details = uniqueSorted(details)
+	text := strings.Join(details, "; ")
+	if len(stderr) != 0 {
+		text += "; " + strings.TrimSpace(string(stderr))
+	}
+	if text == "" {
+		text = failure.Error()
+	}
+	if len(text) > 2000 {
+		text = text[:2000] + "..."
+	}
+	return text
 }

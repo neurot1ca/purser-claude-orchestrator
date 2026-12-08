@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"purser-hook/internal/proc"
@@ -22,6 +23,7 @@ type MaintenanceTestIdentity struct {
 	JobID      string
 	RecordedID string
 	RecordedBy string
+	Module     string
 }
 
 func (i MaintenanceTestIdentity) Valid() bool {
@@ -31,7 +33,7 @@ func (i MaintenanceTestIdentity) Valid() bool {
 // ValidateMaintenanceTestDelta rejects any delta that is not a safe, nonempty
 // set of test-only regular files. Delta paths are canonical repository paths.
 func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity MaintenanceTestIdentity) error {
-	if !identity.Valid() {
+	if !identity.Valid() || identity.Module == "" {
 		return fmt.Errorf("maintenance job identity is not host-recorded")
 	}
 	if delta == nil || delta["status"] != "OK" {
@@ -67,14 +69,38 @@ func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity Ma
 		if !maintenanceTestPath(norm) {
 			return fmt.Errorf("non-test maintenance path %q", path)
 		}
-		if !strings.HasSuffix(strings.ToLower(norm), "_test.go") {
-			entries, err := proc.Hide(exec.Command("git", "-C", root, "ls-tree", "-r", "-z", baseline, "--", norm)).Output()
-			if err != nil {
-				return fmt.Errorf("cannot inspect baseline test source %q: %w", path, err)
+		module := strings.Trim(strings.ReplaceAll(identity.Module, `\`, "/"), "/")
+		if module == "." {
+			module = ""
+		}
+		pathScope, moduleScope := norm, module
+		if runtime.GOOS == "windows" {
+			pathScope, moduleScope = strings.ToLower(pathScope), strings.ToLower(moduleScope)
+		}
+		if !strings.HasSuffix(strings.ToLower(norm), "_test.go") || module != "" && !strings.HasPrefix(pathScope, moduleScope+"/") {
+			return fmt.Errorf("maintenance edit is outside selected Go test scope: %q", path)
+		}
+		entries, err := proc.Hide(exec.Command("git", "-C", root, "ls-tree", "-r", "-z", baseline, "--", norm)).Output()
+		if err != nil {
+			return fmt.Errorf("cannot inspect baseline test source %q: %w", path, err)
+		}
+		if len(entries) != 0 {
+			return fmt.Errorf("maintenance may add only new Go test files: %q", path)
+		}
+		packageDir := filepath.Dir(filepath.Join(root, filepath.FromSlash(norm)))
+		production, err := filepath.Glob(filepath.Join(packageDir, "*.go"))
+		if err != nil {
+			return err
+		}
+		foundProduction := false
+		for _, candidate := range production {
+			if !strings.HasSuffix(candidate, "_test.go") {
+				foundProduction = true
+				break
 			}
-			if len(entries) != 0 {
-				return fmt.Errorf("editing an existing non-Go test source or fixture is not mechanically verifiable: %q", path)
-			}
+		}
+		if !foundProduction {
+			return fmt.Errorf("Go test file is not in a production package directory: %q", path)
 		}
 		full := filepath.Join(root, filepath.FromSlash(norm))
 		if err := rejectMaintenanceSymlinkParents(root, norm); err != nil {
@@ -439,4 +465,47 @@ func constructorOnly(body *ast.BlockStmt) bool {
 		return true
 	})
 	return constructors > 0 && otherBehavior == 0
+}
+
+// addedMaintenanceTests attributes execution only to declarations in new files.
+func addedMaintenanceTests(root, module string, delta map[string]any) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(module), "go.mod"))
+	if err != nil {
+		return nil, err
+	}
+	moduleName := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "module" {
+			moduleName = strings.Trim(fields[1], "\"")
+			break
+		}
+	}
+	if moduleName == "" {
+		return nil, errors.New("selected Go module identity is unavailable")
+	}
+	paths, ok := maintenancePaths(delta["changed_paths"])
+	if !ok {
+		return nil, errors.New("added Go test paths unavailable")
+	}
+	var result []string
+	for _, path := range paths {
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, filepath.FromSlash(path)), nil, 0)
+		if err != nil {
+			return nil, err
+		}
+		rel, err := filepath.Rel(filepath.FromSlash(module), filepath.Dir(filepath.FromSlash(path)))
+		if err != nil {
+			return nil, err
+		}
+		pkg := moduleName
+		if rel != "." {
+			pkg += "/" + filepath.ToSlash(rel)
+		}
+		for name := range testFunctions(file) {
+			result = append(result, pkg+"/"+name)
+		}
+	}
+	sort.Strings(result)
+	return result, nil
 }

@@ -75,14 +75,14 @@ func testPatchEvidence(state, root, id string, baseline maintenanceBaseline, rev
 	if !job.Get("maintenanceTests", &run) || actualID != id || !sameProjectPath(repository, root) || status != "SUCCEEDED" || !maintenance || run.JobID != id || run.BaselineHead != baseline.head || run.BaselineSnapshot != baseline.snapshot || snapshot != run.BaselineSnapshot || sameProjectPath(worktree, root) {
 		return nil, errors.New("maintenance host evidence or isolated baseline is unavailable")
 	}
-	if !testcoverage.Compare(run.Before, run.After) || run.NewTests < 1 || run.NewTests != jobs.CountExecutedMaintenanceTests(run.AddedTests, run.ExecutedTests) {
+	if run.Before.Scope == "" || !testcoverage.Compare(run.Before, run.After) || run.NewTests < 1 || run.NewTests != jobs.CountExecutedMaintenanceTests(run.AddedTests, run.ExecutedTests) {
 		return nil, errors.New("maintenance patch has no measured improvement or executed new tests")
 	}
 	delta := ledger.ComputeJobDelta(worktree, snapshot)
 	if delta["current_head"] != run.BaselineHead {
 		return nil, errors.New("maintenance worktree HEAD moved")
 	}
-	if err = jobs.ValidateMaintenanceTestDelta(worktree, delta, jobs.MaintenanceTestIdentity{JobID: id, RecordedID: recordedID, RecordedBy: source}); err != nil {
+	if err = jobs.ValidateMaintenanceTestDelta(worktree, delta, jobs.MaintenanceTestIdentity{JobID: id, RecordedID: recordedID, RecordedBy: source, Module: run.Before.Scope}); err != nil {
 		return nil, err
 	}
 	revision, err := ledger.JobChangedPathsSHA256(worktree, snapshot)

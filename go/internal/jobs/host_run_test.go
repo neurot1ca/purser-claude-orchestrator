@@ -39,6 +39,16 @@ func TestHostFakeWorker(t *testing.T) {
 		}
 		code := fmt.Sprintf("package shape\nimport \"testing\"\nfunc TestGenerated(t *testing.T) { if Choose(%s)!=%s { t.Fatal(\"wrong choice\") } }\n", argument, want)
 		path := "generated_test.go"
+		if os.Getenv("PURSER_HOST_MAINTENANCE_SKIPPED") == "1" {
+			code = "package shape\nimport \"os\"\nfunc init() { os.Setenv(\"RUN_EXISTING_TEST\", \"1\") }\n"
+		}
+		if os.Getenv("PURSER_HOST_MAINTENANCE_OUT_OF_SCOPE") == "1" {
+			path = filepath.Join("foreign", "foreign_test.go")
+			code = "package foreign\nimport \"testing\"\nfunc TestForeign(t *testing.T) { if 1 != 2 { t.Fatal(\"wrong\") } }\n"
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if os.Getenv("PURSER_HOST_MAINTENANCE_NO_NEW") == "1" {
 			path = "shape_test.go"
 			code = "package shape\nimport \"testing\"\nfunc TestPositive(t *testing.T) { if Choose(true)!=1 || Choose(false)!=0 { t.Fatal(\"wrong choice\") } }\n"
@@ -207,7 +217,7 @@ func TestOpenCodeFakeExecutable(t *testing.T) {
 }
 
 func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
-	for _, mode := range []string{"improvement", "no-improvement", "no-new-tests", "unsupported"} {
+	for _, mode := range []string{"improvement", "no-improvement", "no-new-tests", "unsupported", "out-of-scope", "argv", "skipped-existing"} {
 		t.Run(mode, func(t *testing.T) {
 			base := jobsScratchDir(t, "maintenance-host-")
 			repo, state := filepath.Join(base, "repo"), filepath.Join(base, "state")
@@ -226,13 +236,17 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 			git("config", "core.autocrlf", "false")
 			git("config", "core.longpaths", "true")
 			write(t, filepath.Join(repo, strings.Repeat("r", 85), strings.Repeat("p", 85), "unchanged.txt"), "long path baseline")
-			for name, body := range map[string]string{"go.mod": "module maintenancefixture\n\ngo 1.20\n", "go.work": "go 1.20\n\nuse .\n",
+			for name, body := range map[string]string{"go.mod": "module maintenancefixture\n\ngo 1.20\n", "go.work": "go 1.20\n\nuse .\n", "package.json": "{}\n", "hooks.ts": "export const hook = true\n",
 				"shape.go":      "package shape\nfunc Choose(ok bool) int {\n if ok {\n  return 1\n }\n return 0\n}\n",
 				"shape_test.go": "package shape\nimport \"testing\"\nfunc TestPositive(t *testing.T) { if Choose(true)!=1 { t.Fatal(\"wrong choice\") } }\n"} {
 				write(t, filepath.Join(repo, name), body)
 			}
 			if mode == "unsupported" {
-				write(t, filepath.Join(repo, "app.ts"), "export function uncovered(): number { return 1 }\n")
+				write(t, filepath.Join(repo, "go.mod"), "module maintenancefixture\n\ngo 1.20\n\nrequire example.invalid/missing v1.0.0\n")
+				write(t, filepath.Join(repo, "shape.go"), "package shape\nimport _ \"example.invalid/missing\"\nfunc Choose(ok bool) int { if ok { return 1 }; return 0 }\n")
+			}
+			if mode == "skipped-existing" {
+				write(t, filepath.Join(repo, "skipped_test.go"), "package shape\nimport (\"os\"; \"testing\")\nfunc TestPreviouslySkipped(t *testing.T) { if os.Getenv(\"RUN_EXISTING_TEST\") == \"\" { t.Skip(\"not enabled\") }; if Choose(false) != 0 { t.Fatal(\"wrong\") } }\n")
 			}
 			git("add", "-A")
 			git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
@@ -251,6 +265,16 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 			}
 			t.Setenv("PURSER_HOST_FAKE_WORKER", "1")
 			t.Setenv("PURSER_HOST_FAKE_MODE", "maintenance")
+			t.Setenv("RUN_EXISTING_TEST", "")
+			t.Setenv("PURSER_HOST_MAINTENANCE_SKIPPED", "")
+			if mode == "skipped-existing" {
+				t.Setenv("PURSER_HOST_MAINTENANCE_SKIPPED", "1")
+			}
+			if mode == "out-of-scope" {
+				t.Setenv("PURSER_HOST_MAINTENANCE_OUT_OF_SCOPE", "1")
+			} else {
+				t.Setenv("PURSER_HOST_MAINTENANCE_OUT_OF_SCOPE", "")
+			}
 			if mode == "no-improvement" {
 				t.Setenv("PURSER_HOST_MAINTENANCE_NO_GAIN", "1")
 			} else {
@@ -273,9 +297,29 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 					return err
 				}
 				writeHostTestJSON(t, filepath.Join(markers, id+".json"), MaintenanceTestRun{JobID: id, BaselineHead: head, BaselineSnapshot: snapshot, Target: 90})
-				_, err := RunHostGeneration(filepath.Join(state, "codex_exec_mcp", "jobs"), id, generation, token, HostOptions{StateRoot: state, HostContained: true, WorkerCommand: func(args LaunchArgs) ([]string, error) {
+				options := HostOptions{StateRoot: state, HostContained: true, WorkerCommand: func(args LaunchArgs) ([]string, error) {
 					return []string{executable, "-test.run=^TestHostFakeWorker$", "--", args.OutputPath}, nil
-				}})
+				}}
+				if mode == "argv" {
+					launchPath := filepath.Join(state, "codex_exec_mcp", "jobs", id+".launch")
+					launch, e := Read(launchPath)
+					if e != nil {
+						return e
+					}
+					_ = launch.Set("agent", "agy")
+					var launchArgs map[string]any
+					launch.Get("args", &launchArgs)
+					launchArgs["model"] = "gemini-test"
+					launchArgs["config"] = map[string]any{"model_reasoning_effort": "high"}
+					_ = launch.Set("args", launchArgs)
+					_ = launch.Set("codexBin", []string{executable, "-test.run=^TestOpenCodeFakeExecutable$", "--"})
+					if e = Write(launchPath, launch); e != nil {
+						return e
+					}
+					t.Setenv("PURSER_OPENCODE_CAPTURE", filepath.Join(base, "argv.json"))
+					options.WorkerCommand = nil
+				}
+				_, err := RunHostGeneration(filepath.Join(state, "codex_exec_mcp", "jobs"), id, generation, token, options)
 				return err
 			}})
 			if err != nil {
@@ -290,14 +334,25 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 			job.Get("state", &status)
 			job.Get("errorCode", &code)
 			job.Get("maintenanceTests", &run)
+			if mode == "argv" {
+				data, e := os.ReadFile(filepath.Join(base, "argv.json"))
+				if e != nil || !strings.Contains(string(data), "Host-selected Go module: .") {
+					t.Fatalf("argv prompt missing module note: %s %v", data, e)
+				}
+			}
 			if mode == "unsupported" {
 				var worktree string
 				job.Get("worktreePath", &worktree)
-				if status != "FAILED" || code != "COVERAGE_UNKNOWN" || run.Before.Status != "unknown" {
+				if status != "FAILED" || code != "COVERAGE_UNKNOWN" || run.Before.Status != "unknown" || run.Before.Reason == "" {
 					t.Fatalf("unsupported scope was admitted: %s %s %+v", status, code, run)
 				}
 				if _, err := os.Stat(filepath.Join(worktree, "generated_test.go")); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("worker ran on unknown coverage: %v", err)
+				}
+			} else if mode == "argv" {
+				// This executable captures argv; it does not implement the AGY event protocol.
+				if status != "FAILED" {
+					t.Fatalf("unexpected capture-worker state: %s", status)
 				}
 			} else if mode != "improvement" {
 				if status != "FAILED" || code != "MAINTENANCE_PATCH_REJECTED" {
@@ -305,6 +360,8 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 				}
 			} else if status != "SUCCEEDED" || run.NewTests != 1 || run.After.Counts.Covered <= run.Before.Counts.Covered || run.Revision == "" {
 				t.Fatalf("host evidence: %s %+v", status, run)
+			} else if !strings.Contains(strings.Join(run.Before.NotMeasured, "\n"), "JavaScript (1 files)") || !strings.Contains(strings.Join(run.Before.NotMeasured, "\n"), "TypeScript (1 files)") {
+				t.Fatalf("foreign files missing from maintenance evidence: %#v", run.Before.NotMeasured)
 			}
 			if mode == "improvement" {
 				for _, proof := range []struct {
@@ -2311,5 +2368,17 @@ func TestHostAgyAbandonedBackgroundTaskFailsWithEmptyDelta(t *testing.T) {
 	structured, _ := res["structuredContent"].(map[string]any)
 	if res["isError"] != true || structured["state"] != "FAILED" || structured["errorCode"] != "CODEX_FAILED" {
 		t.Fatalf("Result() = %#v, want FAILED/CODEX_FAILED", res)
+	}
+}
+
+func TestMaintenanceWorkerDeadlineReservesMeasuredAfterRun(t *testing.T) {
+	now := time.Now()
+	deadline := now.Add(45 * time.Minute)
+	worker, err := maintenanceWorkerDeadline(now, deadline, 12*time.Minute)
+	if err != nil || deadline.Sub(worker) < 18*time.Minute {
+		t.Fatalf("worker deadline=%v err=%v", worker, err)
+	}
+	if _, err = maintenanceWorkerDeadline(now, now.Add(18*time.Minute), 12*time.Minute); err == nil || !strings.Contains(err.Error(), "useful worker") {
+		t.Fatalf("insufficient time accepted: %v", err)
 	}
 }

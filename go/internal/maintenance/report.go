@@ -25,6 +25,7 @@ import (
 	"purser-hook/internal/pluginroot"
 	"purser-hook/internal/proc"
 	"purser-hook/internal/profile"
+	"purser-hook/internal/testcoverage"
 )
 
 const findingsStart = "```purser-findings-json"
@@ -363,7 +364,7 @@ func RunAndPersistReport(r Runner, state, repository, reportType string) (string
 	var runErr error
 	result, runErr = r.run(state, root, reportType, prompt, prepare)
 	if reportType == "test-gaps" && errors.Is(runErr, jobs.ErrCoverageUnknown) {
-		limitations = "Coverage unknown: unavailable tooling, unsupported suite, incomplete scope, or incompatible measurements; test writing skipped."
+		limitations = "Coverage unknown; test writing skipped. " + runErr.Error()
 	} else if runErr != nil {
 		recordReportFailure(state, root, reportType, timestamp, result, runErr, started, quotaBefore, r.CoderAgent)
 		return "", runErr
@@ -381,6 +382,17 @@ func RunAndPersistReport(r Runner, state, repository, reportType string) (string
 	}
 	quotaAfter := latestMaintenanceQuota(time.Now(), r.CoderAgent)
 	jobID, _ := result["jobId"].(string)
+	if reportType == "test-gaps" && jobID != "" {
+		if hostJob, readErr := jobs.Read(filepath.Join(state, "codex_exec_mcp", "jobs", jobID+".json")); readErr == nil {
+			var evidence struct{ Before testcoverage.Evidence }
+			if hostJob.Get("maintenanceTests", &evidence) && evidence.Before.Scope != "" {
+				limitations = "Go module " + evidence.Before.Scope + " measured. " + limitations
+				if len(evidence.Before.NotMeasured) != 0 {
+					limitations += " Not measured: " + strings.Join(evidence.Before.NotMeasured, ", ") + "."
+				}
+			}
+		}
+	}
 	quotaChange := maintenanceQuotaChange(quotaBefore, quotaAfter, jobsBefore, maintenanceJobIDs(state), jobID, state)
 	cost := map[string]any{"tokens": tokens, "elapsed_seconds": roundSeconds(time.Since(started)), "quota_before": quotaOrUnknown(quotaBefore), "quota_after": quotaOrUnknown(quotaAfter), "quota_change_active_window_pct": quotaChange}
 	path, err := PersistReport(state, root, reportType, timestamp, commit, body, versions, limitations, findings, coverage, coverageTargetPct, cost)

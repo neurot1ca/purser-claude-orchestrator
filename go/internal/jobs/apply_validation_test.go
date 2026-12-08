@@ -1395,3 +1395,28 @@ func TestApplyValidationOutcomeWriteFailureKeepsTerminalReceipt(t *testing.T) {
 		t.Fatalf("telemetry health = %s", data)
 	}
 }
+
+func TestTrackedPluginTestFilesSkipsDeleted(t *testing.T) {
+	_, repo, _ := validationFixture(t, []string{"hooks/mod/changed.ts"})
+	for _, name := range []string{"one.test.ts", "two.test.tsx"} {
+		write(t, filepath.Join(repo, name), "")
+		git(t, repo, "add", name)
+	}
+	if err := os.Remove(filepath.Join(repo, "one.test.ts")); err != nil {
+		t.Fatal(err)
+	}
+	files, err := trackedPluginTestFiles(repo)
+	if err != nil || len(files) != 1 || files[0] != "two.test.tsx" {
+		t.Fatalf("files=%v err=%v", files, err)
+	}
+	if err := os.Remove(filepath.Join(repo, "two.test.tsx")); err != nil {
+		t.Fatal(err)
+	}
+	files, err = trackedPluginTestFiles(repo)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("all deleted: files=%v err=%v", files, err)
+	}
+	if _, err = trackedPluginTestFiles(filepath.Join(repo, "missing")); err == nil {
+		t.Fatal("Git error ignored")
+	}
+}

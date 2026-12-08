@@ -1,13 +1,11 @@
 package jobs
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"math"
 	"net"
 	"os"
@@ -586,41 +584,6 @@ func runHostGeneration(dir, jobID string, generation int64, token string, option
 		}
 		childEnv = append(childEnv, "PWD="+args.Cwd)
 	}
-	var commandArgs []string
-	if agent == "codex" && consult != nil {
-		commandArgs, err = BuildCodexCommand(args)
-	} else if agent == "codex" {
-		commandArgs, err = BuildCodexCommand(args)
-	} else {
-		configArgs, configErr := FlattenConfig(args.Config)
-		if configErr != nil {
-			err = configErr
-		} else {
-			var prefix []string
-			if launch.CodexBin != nil {
-				prefix, err = ResolveAgentPrefix(agent, launch.CodexBin)
-			} else {
-				prefix, err = ResolveAgentPrefix(agent, nil)
-			}
-			if err == nil {
-				var sandbox *string
-				if args.Sandbox != "" {
-					sandbox = &args.Sandbox
-				}
-				input := AgentCommandInput{Agent: agent, Prefix: prefix, Tool: launch.Name, CWD: args.Cwd, Model: args.Model, ConfigArgs: configArgs, Sandbox: sandbox, ThreadID: args.ThreadID, Prompt: prompt}
-				commandArgs, err = BuildAgentCommand(input)
-				if err == nil {
-					childEnv = append(childEnv, AgentCommandEnvironment(input)...)
-				}
-			}
-		}
-	}
-	if opt.WorkerCommand != nil {
-		commandArgs, err = opt.WorkerCommand(args)
-	}
-	if err != nil || len(commandArgs) == 0 {
-		return finishHostError(path, jobID, generation, token, "CODEX_FAILED", "Codex launch arguments are invalid")
-	}
 	if leaseQueued {
 		root := filepath.Dir(filepath.Dir(dir))
 		if err = WaitForQueuedBaseline(ctx, root, jobID, time.Second, quotaResume); err != nil {
@@ -684,13 +647,62 @@ func runHostGeneration(dir, jobID string, generation int64, token string, option
 		if err = prepareMaintenanceTests(ctx, path, worktreePath, maintenanceRun, generation, token); err != nil {
 			return finishHostStartError(dir, jobID, generation, token, cancelled.Load(), ctx.Err(), err)
 		}
+		module := maintenanceRun.Before.Scope
+		prompt += fmt.Sprintf("\n\nHost-selected Go module: %s. Add only new _test.go files in production package directories under this module. Do not edit existing files or anything outside this module.", module)
+	}
+	var commandArgs []string
+	if agent == "codex" && consult != nil {
+		commandArgs, err = BuildCodexCommand(args)
+	} else if agent == "codex" {
+		commandArgs, err = BuildCodexCommand(args)
+	} else {
+		configArgs, configErr := FlattenConfig(args.Config)
+		if configErr != nil {
+			err = configErr
+		} else {
+			var prefix []string
+			if launch.CodexBin != nil {
+				prefix, err = ResolveAgentPrefix(agent, launch.CodexBin)
+			} else {
+				prefix, err = ResolveAgentPrefix(agent, nil)
+			}
+			if err == nil {
+				var sandbox *string
+				if args.Sandbox != "" {
+					sandbox = &args.Sandbox
+				}
+				input := AgentCommandInput{Agent: agent, Prefix: prefix, Tool: launch.Name, CWD: args.Cwd, Model: args.Model, ConfigArgs: configArgs, Sandbox: sandbox, ThreadID: args.ThreadID, Prompt: prompt}
+				commandArgs, err = BuildAgentCommand(input)
+				if err == nil {
+					childEnv = append(childEnv, AgentCommandEnvironment(input)...)
+				}
+			}
+		}
+	}
+	if opt.WorkerCommand != nil {
+		commandArgs, err = opt.WorkerCommand(args)
+	}
+	if err != nil || len(commandArgs) == 0 {
+		return finishHostError(path, jobID, generation, token, "CODEX_FAILED", "Codex launch arguments are invalid")
 	}
 	var result EventResult
 	var failureEvidence map[string]any
 	var quotaLimitHit bool
 	var exitCode int
+	workerCtx := ctx
+	if maintenanceRun != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			workerDeadline, reserveErr := maintenanceWorkerDeadline(time.Now(), deadline, maintenanceRun.Before.Duration)
+			if reserveErr != nil {
+				return finishHostStartError(dir, jobID, generation, token, cancelled.Load(), ctx.Err(), reserveErr)
+			}
+			var cancel context.CancelFunc
+			workerCtx, cancel = context.WithDeadline(ctx, workerDeadline)
+			defer cancel()
+		}
+	}
 	for {
-		command := proc.Hide(exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...))
+		command := proc.Hide(exec.CommandContext(workerCtx, commandArgs[0], commandArgs[1:]...))
 		if len(childEnv) != 0 {
 			command.Env = os.Environ()
 			for _, override := range childEnv {
@@ -1333,7 +1345,7 @@ type MaintenanceTestRun struct {
 	JobID, BaselineHead, BaselineSnapshot string
 	Target                                float64
 	Before, After                         testcoverage.Evidence
-	KnownTests, AddedTests, ExecutedTests []string
+	AddedTests, ExecutedTests             []string
 	Revision, BeforeOutput, AfterOutput   string
 	BeforeCoverage, AfterCoverage         string
 	NewTests                              int
@@ -1351,14 +1363,19 @@ func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *Ma
 		return errors.New("maintenance worktree baseline moved")
 	}
 	deadline, _ := ctx.Deadline()
-	run.Before = testcoverage.MeasureProject(ctx, worktree, time.Until(deadline))
+	run.Before = testcoverage.MeasureGoModule(ctx, worktree, time.Until(deadline))
+	if run.Before.Status != "measured" {
+		_ = UpdateFenced(path, generation, token, []string{"RUNNING"}, func(current *Record) error { return current.Set("maintenanceTests", run) })
+		reason := run.Before.Reason
+		if reason == "" {
+			reason = "Go baseline could not be measured"
+		}
+		return fmt.Errorf("%w: %s", ErrCoverageUnknown, reason)
+	}
 	if err = UpdateFenced(path, generation, token, []string{"RUNNING"}, func(current *Record) error {
 		return current.Set("maintenanceTests", run)
 	}); err != nil {
 		return err
-	}
-	if run.Before.Status != "measured" {
-		return ErrCoverageUnknown
 	}
 	if run.Target <= 0 {
 		run.Target = 90
@@ -1378,20 +1395,20 @@ func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *Ma
 	}
 	run.Before.Raw = ""
 	run.BeforeOutput = filepath.Join(artifacts, "before-tests.jsonl")
-	run.KnownTests, err = maintenanceGoTests(ctx, worktree, run.Before.Scope, run.BeforeOutput, true)
-	if err != nil {
+	if err = atomicWrite(run.BeforeOutput, []byte(run.Before.JSONOutput)); err != nil {
 		return err
 	}
 	delta := ledger.ComputeJobDelta(worktree, snapshot)
 	if delta["status"] != "OK" || delta["changed_file_count"] != 0 {
 		return errors.New("baseline measurement changed the worktree")
 	}
+	run.Before.JSONOutput = ""
 	return nil
 }
 
 func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *MaintenanceTestRun, generation int64, token string) error {
 	delta := ledger.ComputeJobDelta(worktree, run.BaselineSnapshot)
-	identity := MaintenanceTestIdentity{JobID: run.JobID, RecordedID: run.JobID, RecordedBy: "host"}
+	identity := MaintenanceTestIdentity{JobID: run.JobID, RecordedID: run.JobID, RecordedBy: "host", Module: run.Before.Scope}
 	if err := ValidateMaintenanceTestDelta(worktree, delta, identity); err != nil {
 		return err
 	}
@@ -1403,7 +1420,8 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 		return err
 	}
 	deadline, _ := ctx.Deadline()
-	run.After = testcoverage.MeasureProject(ctx, worktree, time.Until(deadline))
+	modulePath := filepath.Join(worktree, filepath.FromSlash(run.Before.Scope))
+	run.After = testcoverage.MeasureGoModuleAt(ctx, modulePath, run.Before.Scope, run.Before.GoPath, time.Until(deadline), run.Before.NotMeasured)
 	run.AfterCoverage = filepath.Join(filepath.Dir(run.BeforeOutput), "after.coverprofile")
 	if err = atomicWrite(run.AfterCoverage, []byte(run.After.Raw)); err != nil {
 		return err
@@ -1413,18 +1431,14 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 		return errors.New("maintenance patch has no measured coverage improvement")
 	}
 	run.AfterOutput = filepath.Join(filepath.Dir(run.BeforeOutput), "after-tests.jsonl")
-	run.ExecutedTests, err = maintenanceGoTests(ctx, worktree, run.After.Scope, run.AfterOutput, false)
-	if err != nil {
+	run.ExecutedTests = append([]string(nil), run.After.Tests...)
+	if err = atomicWrite(run.AfterOutput, []byte(run.After.JSONOutput)); err != nil {
 		return err
 	}
-	known := map[string]bool{}
-	for _, name := range run.KnownTests {
-		known[name] = true
-	}
-	for _, name := range run.ExecutedTests {
-		if !known[name] {
-			run.AddedTests = append(run.AddedTests, name)
-		}
+	run.After.JSONOutput = ""
+	run.AddedTests, err = addedMaintenanceTests(worktree, run.Before.Scope, delta)
+	if err != nil {
+		return err
 	}
 	run.NewTests = CountExecutedMaintenanceTests(run.AddedTests, run.ExecutedTests)
 	if run.NewTests == 0 {
@@ -1438,49 +1452,6 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 	return UpdateFenced(path, generation, token, []string{"RUNNING"}, func(current *Record) error {
 		return current.Set("maintenanceTests", run)
 	})
-}
-
-func maintenanceGoTests(ctx context.Context, worktree, scope, outputPath string, list bool) ([]string, error) {
-	module := strings.SplitN(scope, "\n", 2)[0]
-	args := []string{"test", "-json", "-mod=readonly", "-count=1"}
-	if list {
-		args = append(args, "-list=^Test")
-	}
-	command := proc.Hide(exec.CommandContext(ctx, "go", append(args, "./...")...))
-	command.Dir = filepath.Join(worktree, filepath.FromSlash(module))
-	command.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
-	proc.ConfigureProcessTreeKill(command)
-	output, err := command.Output()
-	if err != nil {
-		return nil, err
-	}
-	if err = atomicWrite(outputPath, output); err != nil {
-		return nil, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(output))
-	seen := map[string]bool{}
-	var names []string
-	for {
-		var event struct{ Action, Package, Test, Output string }
-		if err = decoder.Decode(&event); err == io.EOF {
-			break
-		} else if err != nil {
-			return nil, err
-		}
-		name := event.Test
-		if list && event.Action == "output" {
-			name = strings.TrimSpace(event.Output)
-		}
-		if (!list && event.Action != "pass") || !strings.HasPrefix(name, "Test") || strings.ContainsAny(name, "/ \t\r\n") || event.Package == "" {
-			continue
-		}
-		identity := event.Package + "/" + name
-		if !seen[identity] {
-			names = append(names, identity)
-			seen[identity] = true
-		}
-	}
-	return names, nil
 }
 
 func configureCodexGoCache(args *LaunchArgs, childEnv *[]string, stateRoot, jobTempDir string, writableRoots []any, research bool, protectedRoot string) error {
@@ -1926,4 +1897,12 @@ func finishHostError(path, id string, generation int64, token, code, message str
 		return nil, err
 	}
 	return map[string]any{"status": "error", "errorCode": code, "message": message}, nil
+}
+
+func maintenanceWorkerDeadline(now, deadline time.Time, baseline time.Duration) (time.Time, error) {
+	reserve := baseline*3/2 + time.Second
+	if deadline.Sub(now) < reserve+time.Minute {
+		return time.Time{}, errors.New("insufficient maintenance time for a useful worker run and baseline-duration after-run reserve")
+	}
+	return deadline.Add(-reserve), nil
 }

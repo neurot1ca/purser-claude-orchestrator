@@ -2,6 +2,7 @@ package testcoverage
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,7 +80,7 @@ func TestMalformedOrIncompleteCoverageIsRejected(t *testing.T) {
 }
 
 func TestComparisonRejectsDenominatorOrScopeMismatch(t *testing.T) {
-	before := Evidence{Ecosystem: "go", Scope: "./pkg", Flags: GoFlags, Counts: Counts{Covered: 3, Executable: 5}, Status: "measured"}
+	before := Evidence{Ecosystem: "go", Scope: "./pkg", Flags: GoFlags, Counts: Counts{Covered: 3, Executable: 5}, Status: "measured", LinesHash: "same-lines"}
 	after := before
 	after.Counts = Counts{Covered: 4, Executable: 5}
 	if !Compare(before, after) {
@@ -97,54 +98,51 @@ func TestComparisonRejectsDenominatorOrScopeMismatch(t *testing.T) {
 	}
 }
 
-func TestAggregateRequiresEveryProductionEcosystem(t *testing.T) {
-	goEvidence := Evidence{Ecosystem: "go", Scope: "./...", Flags: GoFlags, Counts: Counts{Covered: 2, Executable: 3}, Status: "measured"}
-	if _, ok := Aggregate([]string{"go", "python"}, []Evidence{goEvidence}); ok {
-		t.Fatal("incomplete ecosystem scope aggregated")
-	}
-	pythonEvidence := Evidence{Ecosystem: "python", Scope: "configured-suite", Flags: "coverage-json", Counts: Counts{Covered: 1, Executable: 2}, Status: "measured"}
-	got, ok := Aggregate([]string{"go", "python"}, []Evidence{goEvidence, pythonEvidence})
-	if !ok || got != (Counts{Covered: 3, Executable: 5}) {
-		t.Fatalf("aggregate=%+v complete=%t", got, ok)
+func TestCompareRejectsChangedExecutableLineSet(t *testing.T) {
+	before := Evidence{Ecosystem: "go", Scope: "module", Flags: GoFlags, Counts: Counts{Covered: 2, Executable: 4}, Status: "measured", LinesHash: "old"}
+	after := before
+	after.Counts.Covered = 3
+	after.LinesHash = "changed"
+	if Compare(before, after) {
+		t.Fatal("coverage improvement with changed executable lines accepted")
 	}
 }
 
-func TestRunGoUnavailableToolReturnsUnknown(t *testing.T) {
-	t.Setenv("PATH", "")
-	got := RunGo(context.Background(), ".", []string{"./..."}, time.Second)
-	if got.Status != unknown {
-		t.Fatalf("status=%q, want unknown", got.Status)
-	}
-}
-
-func TestRunGoRerunsTestsInsteadOfUsingCache(t *testing.T) {
+func TestMeasureGoModuleMixedRepository(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("Go tool unavailable")
 	}
-	root := t.TempDir()
-	writeCoverageFixture(t, root, map[string]string{})
-	countPath := filepath.Join(root, "runs")
-	t.Setenv("COVERAGE_RUNS", countPath)
-	for i := 0; i < 2; i++ {
-		if got := RunGo(context.Background(), root, []string{"./..."}, 30*time.Second); got.Status != "measured" {
-			t.Fatalf("RunGo status=%q", got.Status)
-		}
+	root := filepath.Join(t.TempDir(), "repo with spaces")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
 	}
-	runs, err := os.ReadFile(countPath)
-	if err != nil || strings.Count(string(runs), "run\n") != 2 {
-		t.Fatalf("test executions=%q error=%v; want two executions", runs, err)
-	}
-}
-
-func TestMeasureProjectAllowsHelperScriptsInGoModule(t *testing.T) {
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("Go tool unavailable")
-	}
-	root := t.TempDir()
-	writeCoverageFixture(t, root, map[string]string{"helper.sh": "#!/bin/sh\n", "helper.py": "print('helper')\n", "helper.js": "console.log('helper')\n"})
-	got := MeasureProject(context.Background(), root, 30*time.Second)
+	writeCoverageFixture(t, root, map[string]string{"helper.sh": "#!/bin/sh\n", "helper.py": "print('helper')\n", "helper.js": "console.log('helper')\n", "package.json": "{}\n", "pyproject.toml": "[project]\nname='fixture'\n", "helper.ts": "export const value = 1\n"})
+	got := MeasureGoModule(context.Background(), root, 30*time.Second)
 	if got.Status != "measured" {
 		t.Fatalf("MeasureProject status=%q; want measured with helper scripts", got.Status)
+	}
+	if strings.Join(got.NotMeasured, "; ") != "JavaScript (2 files); Python (2 files); Shell scripts (1 files); TypeScript (1 files)" {
+		t.Fatalf("foreign files not inventoried: %#v", got.NotMeasured)
+	}
+}
+
+func TestMeasureGoModuleReportsUnavailableOfflineModule(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("Go tool unavailable")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module unavailablefixture\n\ngo 1.20\n\nrequire example.invalid/missing v1.0.0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "broken.go"), []byte("package broken\nimport _ \"example.invalid/missing\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "broken_test.go"), []byte("package broken\nimport \"testing\"\nfunc TestBroken(t *testing.T) {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := MeasureGoModule(context.Background(), root, 15*time.Second)
+	if got.Status != unknown || !strings.Contains(got.Reason, "offline") {
+		t.Fatalf("evidence=%+v; want concrete offline reason", got)
 	}
 }
 
@@ -171,5 +169,19 @@ func readRuns(path string) []byte { data, _ := os.ReadFile(path); return data }
 		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
+	}
+}
+
+func TestGoFailureDiagnostics(t *testing.T) {
+	reason := goFailure([]byte(`{"Action":"fail","Package":"fixture/pkg","Test":"TestBroken"}`), nil, fmt.Errorf("exit status 1"))
+	if !strings.Contains(reason, "fixture/pkg/TestBroken") {
+		t.Fatal(reason)
+	}
+	reason = goFailure(nil, []byte("source.go:3: undefined: missing"), fmt.Errorf("exit status 1"))
+	if !strings.Contains(reason, "undefined: missing") {
+		t.Fatal(reason)
+	}
+	if len(goFailure(nil, []byte(strings.Repeat("x", 10000)), fmt.Errorf("exit status 1"))) > 2003 {
+		t.Fatal("unbounded diagnostic")
 	}
 }

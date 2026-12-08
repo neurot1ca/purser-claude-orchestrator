@@ -1915,6 +1915,15 @@ func trackedPluginTestFiles(repo string) ([]string, error) {
 		return nil, nil
 	}
 	files := strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
-	sort.Strings(files)
-	return files, nil
+	existing := files[:0]
+	for _, file := range files {
+		if _, err := os.Stat(filepath.Join(repo, filepath.FromSlash(file))); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		existing = append(existing, file)
+	}
+	sort.Strings(existing)
+	return existing, nil
 }
