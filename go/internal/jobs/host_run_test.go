@@ -351,7 +351,7 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 				t.Fatal(err)
 			}
 			var id string
-			_, _, err = Start(state, map[string]any{"call": "00000000-0000-4000-8000-000000000001", "cwd": repo, "worktree": true, "sandbox": "workspace-write", "jobPhase": "implementation", "prompt": "Write behavior tests toward coverage_target_pct 90", "timeoutSeconds": 120}, StartOptions{Validation: StartValidationOptions{Agent: "codex", FixedAgent: true}, Launch: func(jobID string, generation int64, token string) error {
+			_, _, err = Start(state, map[string]any{"call": "00000000-0000-4000-8000-000000000001", "cwd": repo, "worktree": true, "sandbox": "workspace-write", "jobPhase": "implementation", "prompt": "Write behavior tests toward coverage_target_pct 90", "timeoutSeconds": 600}, StartOptions{Validation: StartValidationOptions{Agent: "codex", FixedAgent: true}, Launch: func(jobID string, generation int64, token string) error {
 				id = jobID
 				markers := filepath.Join(state, "maintenance", "jobs")
 				if err := os.MkdirAll(markers, 0700); err != nil {
