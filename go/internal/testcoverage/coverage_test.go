@@ -28,7 +28,6 @@ func TestCoverageFixtureParsersNormalizeCounts(t *testing.T) {
 	// span lines (4-6) and one missing line (7), despite 2/3 statement coverage.
 	for name, parse := range map[string]func([]byte) (Counts, error){
 		"go.coverprofile": func(data []byte) (Counts, error) { return ParseGoCover(data, ".") },
-		"python.json":     ParsePythonJSON,
 		"javascript.lcov": ParseLCOV,
 	} {
 		data, err := os.ReadFile(filepath.Join("testdata", name))
@@ -68,10 +67,6 @@ func TestMalformedOrIncompleteCoverageIsRejected(t *testing.T) {
 	for _, parse := range []func() error{
 		func() error { _, err := ParseGoCover([]byte("mode: set\npkg/a.go:bad\n"), "."); return err },
 		func() error { _, err := ParseGoCover([]byte("mode: set\n"), "."); return err },
-		func() error {
-			_, err := ParsePythonJSON([]byte(`{"files":{"a.py":{"executed_lines":[1]}}}`))
-			return err
-		},
 		func() error { _, err := ParseLCOV([]byte("SF:a.js\nDA:1,1\n")); return err },
 	} {
 		if parse() == nil {

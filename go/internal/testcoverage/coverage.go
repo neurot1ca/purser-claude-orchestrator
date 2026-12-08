@@ -49,7 +49,17 @@ type Evidence struct {
 	NotMeasured []string
 	Raw         string `json:"-"`
 	Duration    time.Duration
-	JSONOutput  string `json:"-"`
+	JSONOutput  string        `json:"-"`
+	Python      *PythonConfig `json:"python,omitempty"`
+}
+
+// PythonConfig preserves the paths and options needed to repeat a Python
+// measurement in the same job worktree.
+type PythonConfig struct {
+	Interpreter string `json:"interpreter"`
+	ProjectRoot string `json:"project_root"`
+	PytestCov   bool   `json:"pytest_cov"`
+	XDist       bool   `json:"xdist"`
 }
 
 func Unknown(ecosystem, scope, flags string) Evidence {
@@ -282,10 +292,7 @@ func ParseLCOV(data []byte) (Counts, error) {
 	return c, nil
 }
 
-// ParsePythonJSON reads coverage.py's JSON report, counting each file's line
-// universe from executed and missing lines and deduplicating source paths.
-func ParsePythonJSON(data []byte) (Counts, error) {
-	// Keep parsing dependency-free while accepting only the coverage.py shape.
+func parsePythonJSON(data []byte, root string, expected []string) (Counts, []string, []string, error) {
 	var report struct {
 		Files map[string]struct {
 			Executed []int `json:"executed_lines"`
@@ -293,43 +300,120 @@ func ParsePythonJSON(data []byte) (Counts, error) {
 		} `json:"files"`
 	}
 	if err := json.Unmarshal(data, &report); err != nil || len(report.Files) == 0 {
-		return Counts{}, fmt.Errorf("malformed or incomplete coverage.py JSON")
+		return Counts{}, nil, nil, fmt.Errorf("malformed or incomplete coverage.py JSON")
+	}
+	expectedSet := map[string]bool{}
+	for _, file := range expected {
+		file = filepath.ToSlash(filepath.Clean(file))
+		if runtime.GOOS == "windows" {
+			file = strings.ToLower(file)
+		}
+		expectedSet[file] = true
 	}
 	seen := map[string]bool{}
-	for file, f := range report.Files {
-		if file == "" {
-			return Counts{}, fmt.Errorf("empty coverage.py source")
+	files := map[string]bool{}
+	for name, f := range report.Files {
+		if name == "" || f.Executed == nil || f.Missing == nil {
+			return Counts{}, nil, nil, fmt.Errorf("incomplete coverage.py source data")
 		}
-		if f.Executed == nil || f.Missing == nil {
-			return Counts{}, fmt.Errorf("incomplete coverage.py line data")
-		}
-		for _, n := range f.Executed {
-			if n < 1 {
-				return Counts{}, fmt.Errorf("invalid executed line")
+		clean := filepath.Clean(filepath.FromSlash(strings.ReplaceAll(name, "\\", "/")))
+		if filepath.IsAbs(clean) {
+			if root == "" {
+				return Counts{}, nil, nil, fmt.Errorf("absolute coverage.py source outside scope")
 			}
-			seen[filepath.ToSlash(filepath.Clean(file))+":"+strconv.Itoa(n)] = true
+			var err error
+			clean, err = filepath.Rel(root, clean)
+			if err != nil || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+				return Counts{}, nil, nil, fmt.Errorf("coverage.py source outside scope")
+			}
+		}
+		file := filepath.ToSlash(clean)
+		if file == ".." || strings.HasPrefix(file, "../") {
+			return Counts{}, nil, nil, fmt.Errorf("coverage.py source outside scope")
+		}
+		if runtime.GOOS == "windows" {
+			file = strings.ToLower(file)
+		}
+		if files[file] {
+			return Counts{}, nil, nil, fmt.Errorf("duplicate coverage.py source %s", file)
+		}
+		files[file] = true
+		fileLines := map[int]bool{}
+		for _, n := range f.Executed {
+			if _, duplicate := fileLines[n]; n < 1 || duplicate {
+				return Counts{}, nil, nil, fmt.Errorf("invalid executed line")
+			}
+			fileLines[n] = true
 		}
 		for _, n := range f.Missing {
-			if n < 1 {
-				return Counts{}, fmt.Errorf("invalid missing line")
+			if _, duplicate := fileLines[n]; n < 1 || duplicate {
+				return Counts{}, nil, nil, fmt.Errorf("invalid missing line")
 			}
-			key := filepath.ToSlash(filepath.Clean(file)) + ":" + strconv.Itoa(n)
-			if _, ok := seen[key]; !ok {
-				seen[key] = false
+			fileLines[n] = false
+		}
+		for n, hit := range fileLines {
+			seen[file+":"+strconv.Itoa(n)] = hit
+		}
+	}
+	if len(expectedSet) > 0 {
+		for file := range expectedSet {
+			if !files[file] {
+				return Counts{}, nil, nil, fmt.Errorf("coverage.py omitted production file %s", file)
+			}
+		}
+		for file := range files {
+			if !expectedSet[file] {
+				return Counts{}, nil, nil, fmt.Errorf("coverage.py included unexpected file %s", file)
 			}
 		}
 	}
 	var c Counts
-	for _, covered := range seen {
+	var executable, covered []string
+	for id, hit := range seen {
+		executable = append(executable, id)
 		c.Executable++
-		if covered {
+		if hit {
+			covered = append(covered, id)
 			c.Covered++
 		}
 	}
 	if c.Executable == 0 {
-		return Counts{}, fmt.Errorf("empty coverage.py scope")
+		return Counts{}, nil, nil, fmt.Errorf("empty coverage.py scope")
 	}
-	return c, nil
+	sort.Strings(executable)
+	sort.Strings(covered)
+	return c, executable, covered, nil
+}
+
+// AttributedPythonGain counts lines covered by both targeted runs and absent
+// from the baseline.
+func AttributedPythonGain(before, first, second []byte) (int, error) {
+	_, _, baseline, err := parsePythonJSON(before, "", nil)
+	if err != nil {
+		return 0, err
+	}
+	_, _, a, err := parsePythonJSON(first, "", nil)
+	if err != nil {
+		return 0, err
+	}
+	_, _, b, err := parsePythonJSON(second, "", nil)
+	if err != nil {
+		return 0, err
+	}
+	base, twice := map[string]bool{}, map[string]bool{}
+	for _, id := range baseline {
+		base[id] = true
+	}
+	for _, id := range b {
+		twice[id] = true
+	}
+	n := 0
+	for _, id := range a {
+		if twice[id] && !base[id] {
+			n++
+		}
+	}
+	return n, nil
 }
 
 const GoFlags = "go test -count=1 -timeout=0 -coverprofile -mod=readonly; GOTOOLCHAIN=local; GOPROXY=off; GOSUMDB=off"
@@ -788,7 +872,7 @@ func uniqueSorted(values []string) []string {
 
 // Compatible checks whether two measurements cover the same executable lines.
 func Compatible(before, after Evidence) bool {
-	return before.Status == "measured" && after.Status == "measured" && before.Ecosystem == after.Ecosystem && before.Scope != "" && before.Scope == after.Scope && before.Flags != "" && before.Flags == after.Flags && before.Counts.Executable > 0 && before.Counts.Executable == after.Counts.Executable && before.Counts.Covered >= 0 && before.Counts.Covered <= before.Counts.Executable && after.Counts.Covered >= 0 && after.Counts.Covered <= after.Counts.Executable && (before.Ecosystem != "go" || before.LinesHash != "" && before.LinesHash == after.LinesHash && (before.GoPath == "" || before.GoPath == after.GoPath))
+	return before.Status == "measured" && after.Status == "measured" && before.Ecosystem == after.Ecosystem && before.Scope != "" && before.Scope == after.Scope && before.Flags != "" && before.Flags == after.Flags && before.Counts.Executable > 0 && before.Counts.Executable == after.Counts.Executable && before.Counts.Covered >= 0 && before.Counts.Covered <= before.Counts.Executable && after.Counts.Covered >= 0 && after.Counts.Covered <= after.Counts.Executable && (before.Ecosystem != "go" || before.LinesHash != "" && before.LinesHash == after.LinesHash && (before.GoPath == "" || before.GoPath == after.GoPath)) && (before.Ecosystem != "python" || before.LinesHash != "" && before.LinesHash == after.LinesHash)
 }
 
 // summarizeUnmeasured keeps repository size out of durable job records.
