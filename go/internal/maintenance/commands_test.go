@@ -314,3 +314,109 @@ func TestDelayedCheckKeepsCodexQuotaGate(t *testing.T) {
 		t.Fatalf("OpenCode maintenance did not run without a quota snapshot: %#v", openCode.started)
 	}
 }
+
+func TestDelayedCheckSkipsTestGapsForDirtyCheckout(t *testing.T) {
+	oldSleep, oldClock := checkSleep, maintenanceClock
+	t.Cleanup(func() { checkSleep, maintenanceClock = oldSleep, oldClock })
+	now := time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)
+	checkSleep = func(time.Duration) {}
+	maintenanceClock = func() time.Time { return now }
+
+	t.Run("cleanup and test-gaps due", func(t *testing.T) {
+		repo, state, root := delayedCheckFixture(t, now, true, now.Add(-60*time.Hour))
+		fake := &fakeJobs{results: []map[string]any{{"state": "SUCCEEDED", "content": "```purser-findings-json\n[]\n```"}}}
+		if _, err := DelayedCheck(root, state, 0, delayedCheckRunner(fake, now)); err != nil {
+			t.Fatalf("DelayedCheck: %v", err)
+		}
+		if fake.started == nil || fake.started["worktree"] != nil {
+			t.Fatalf("cleanup was not selected: %#v", fake.started)
+		}
+		if _, err := os.Stat(lastRunPath(MaintenanceDirectory(state, repo), "cleanup")); err != nil {
+			t.Fatalf("cleanup report was not recorded: %v", err)
+		}
+	})
+
+	t.Run("only test-gaps due", func(t *testing.T) {
+		_, state, root := delayedCheckFixture(t, now, true, now.Add(-time.Hour))
+		fake := &fakeJobs{}
+		if got, err := DelayedCheck(root, state, 0, delayedCheckRunner(fake, now)); err != nil || got != "" {
+			t.Fatalf("DelayedCheck = %q, %v; want quiet no-op", got, err)
+		}
+		if fake.started != nil {
+			t.Fatalf("maintenance started despite dirty checkout: %#v", fake.started)
+		}
+		directory := MaintenanceDirectory(state, root)
+		cleanupLastRun, err := os.ReadFile(lastRunPath(directory, "cleanup"))
+		if err != nil {
+			t.Fatalf("read cleanup last-run marker: %v", err)
+		}
+		var cleanupRun map[string]any
+		if err := json.Unmarshal(cleanupLastRun, &cleanupRun); err != nil || cleanupRun["completed_at"] != float64(now.Add(-time.Hour).Unix()) {
+			t.Fatalf("cleanup last-run marker changed: %s (error: %v)", cleanupLastRun, err)
+		}
+		for _, name := range []string{filepath.Join("reports", "test-gaps", "last-run.json"), filepath.Join("reports", "test-gaps", "last-failure.json")} {
+			if _, err := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+				t.Fatalf("%s was recorded despite quiet no-op: %v", name, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(directory, "reports", "test-gaps")); !os.IsNotExist(err) {
+			t.Fatalf("test-gaps report directory was created despite quiet no-op: %v", err)
+		}
+	})
+
+	t.Run("clean checkout keeps test-gaps selection", func(t *testing.T) {
+		_, state, root := delayedCheckFixture(t, now, false, now.Add(-60*time.Hour))
+		fake := &fakeJobs{results: []map[string]any{{"state": "FAILED", "message": "fixture failure"}}}
+		if _, err := DelayedCheck(root, state, 0, delayedCheckRunner(fake, now)); err == nil {
+			t.Fatal("DelayedCheck unexpectedly succeeded after fixture worker failure")
+		}
+		if fake.started == nil || fake.started["worktree"] != true {
+			t.Fatalf("test-gaps was not selected for the clean checkout: %#v", fake.started)
+		}
+	})
+}
+
+func delayedCheckFixture(t *testing.T, now time.Time, dirty bool, cleanupCompleted time.Time) (repo, state, root string) {
+	t.Helper()
+	repo, state = t.TempDir(), t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := testutil.Hide(exec.Command("git", append([]string{"-C", repo}, args...)...))
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	git("init", "-q")
+	git("config", "user.name", "Fixture")
+	git("config", "user.email", "fixture@example.invalid")
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("baseline\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "tracked.txt")
+	git("commit", "-qm", "baseline")
+	if dirty {
+		if err := os.WriteFile(filepath.Join(repo, "dirty.txt"), []byte("untracked\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var err error
+	root, err = CanonicalRepository(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := MaintenanceDirectory(state, root)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestJSON(t, filepath.Join(directory, "opt-in.json"), map[string]any{"enabled": true, "project_root": root})
+	writeTestJSON(t, filepath.Join(directory, "last-activity.json"), map[string]any{"at": float64(now.Add(-6 * time.Minute).Unix())})
+	writeTestJSON(t, lastRunPath(directory, "cleanup"), map[string]any{"completed_at": float64(cleanupCompleted.Unix())})
+	return repo, state, root
+}
+
+func delayedCheckRunner(fake *fakeJobs, now time.Time) Runner {
+	return Runner{
+		Jobs: fake, CoderAgent: "opencode", CoderModel: "deepseek/deepseek-v4-pro", CoderEffort: "none",
+		Now: func() time.Time { return now }, Sleep: func(time.Duration) {}, PollInterval: time.Millisecond,
+	}
+}

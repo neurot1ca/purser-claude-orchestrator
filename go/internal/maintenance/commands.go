@@ -383,6 +383,11 @@ func DelayedCheck(repository, state string, delay time.Duration, runner Runner) 
 	var due []string
 	for _, kind := range []string{"cleanup", "test-gaps"} {
 		if contextio.MaintenanceEligible(root, state, now, quota, kind, runner.CoderAgent == "codex").Eligible {
+			if kind == "test-gaps" {
+				if _, err := captureMaintenanceBaseline(root); err != nil {
+					continue
+				}
+			}
 			due = append(due, kind)
 		}
 	}
