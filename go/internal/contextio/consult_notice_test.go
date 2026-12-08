@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,29 @@ func TestConsultTerminalNoticeAndAcknowledgement(t *testing.T) {
 	if got := consultNotices(root, project, session, notice); got != "" {
 		t.Fatalf("acknowledged notice repeated: %q", got)
 	}
+	answerURL := strings.TrimPrefix(strings.TrimSuffix(strings.SplitN(strings.SplitN(notice, "\n", 2)[1], "](", 2)[1], ">)"), "<")
+	for _, reply := range []string{
+		"[answer.md](" + answerURL + ")",
+		"[any label](<" + answerURL + ">)",
+	} {
+		if err := os.Remove(filepath.Join(dir, "notice.json")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if got := consultNotices(root, project, session, reply); got != "" {
+			t.Fatalf("answer link did not acknowledge notice: reply=%q notice=%q", reply, got)
+		}
+	}
+	for _, reply := range []string{"[answer.md](file:///different/answer.md)", "I will open answer.md"} {
+		if err := os.Remove(filepath.Join(dir, "notice.json")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if got := consultNotices(root, project, session, reply); got == "" {
+			t.Fatalf("unrelated mention acknowledged notice: reply=%q", reply)
+		}
+	}
+	if got := consultNotices(root, project, session, "[consult:"+id+"]"); got != "" {
+		t.Fatalf("consult id did not acknowledge notice: %q", got)
+	}
 	if err := os.Remove(metaPath); err != nil {
 		t.Fatal(err)
 	}
@@ -99,5 +123,25 @@ func TestConsultTerminalNoticeAndAcknowledgement(t *testing.T) {
 	}
 	if link := consultMarkdownLink(filepath.Join(root, "雪 folder", "answer file.md")); !strings.Contains(link, "%20") || !strings.Contains(link, "%E9%9B%AA") {
 		t.Fatalf("link lacks URL escaping: %s", link)
+	}
+	answer := filepath.Join(root, "雪 folder", "answer file.md")
+	if err := os.MkdirAll(filepath.Dir(answer), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(answer, []byte("answer"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := consultMarkdownLink(answer)
+	urlText := strings.TrimPrefix(strings.TrimSuffix(strings.SplitN(link, "](", 2)[1], ">)"), "<")
+	for _, destination := range []string{"[short label](" + urlText + ")", "[short label](<" + urlText + ">)"} {
+		if !consultAnswerLinked(destination, answer) {
+			t.Fatalf("file URL did not match answer path on %s: %q expected=%q", runtime.GOOS, destination, answer)
+		}
+	}
+	caseChanged := strings.Replace(urlText, "answer%20file.md", "ANSWER%20FILE.MD", 1)
+	_, caseErr := os.Stat(strings.Replace(answer, "answer file.md", "ANSWER FILE.MD", 1))
+	wantCaseMatch := runtime.GOOS == "windows" || runtime.GOOS == "darwin" && caseErr == nil
+	if got := consultAnswerLinked("[short label](<"+caseChanged+">)", answer); got != wantCaseMatch {
+		t.Fatalf("path case match=%v want %v on %s: %q", got, wantCaseMatch, runtime.GOOS, caseChanged)
 	}
 }

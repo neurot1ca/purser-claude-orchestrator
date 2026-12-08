@@ -55,6 +55,9 @@ func TestBoardDisplaySkipsHeldApplyLock(t *testing.T) {
 }
 
 func TestDispatchAdviceBoardLanguage(t *testing.T) {
+	old := stopBoardProvider
+	stopBoardProvider = nil
+	t.Cleanup(func() { stopBoardProvider = old })
 	for _, language := range []string{"Turkish", "English", ""} {
 		t.Run(language, func(t *testing.T) {
 			parent := filepath.Join("..", "..", "..", ".tmp")
@@ -81,6 +84,36 @@ func TestDispatchAdviceBoardLanguage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDispatchAdviceRefreshesBoardAtDelivery(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PURSER_STATE_DIR", root)
+	old := stopBoardProvider
+	t.Cleanup(func() { stopBoardProvider = old })
+	currentID := strings.Repeat("b", 64)
+	stopBoardProvider = func(gotRoot, project string) (string, []string) {
+		if gotRoot != root || project != "fixture" {
+			t.Fatalf("provider args = %q %q", gotRoot, project)
+		}
+		return "Current board", []string{currentID}
+	}
+	if stopBoardProvider == nil {
+		t.Fatal("board provider was not installed")
+	}
+	pending := map[string]any{"lines": []any{}, "board": "Earlier board", "board_job_ids": []any{strings.Repeat("a", 64)}}
+	if got := dispatchAdvice(pending, "fixture"); !strings.Contains(got, "Current board") || strings.Contains(got, "Earlier board") {
+		t.Fatalf("delivery used stale board: %q", got)
+	}
+	ids, _ := pending["board_job_ids"].([]any)
+	if len(ids) != 1 || ids[0] != currentID {
+		t.Fatalf("delivery retained stale board ids: %#v", ids)
+	}
+	stopBoardProvider = func(string, string) (string, []string) { return "", nil }
+	pending = map[string]any{"lines": []any{}, "board": "Earlier board"}
+	if got := dispatchAdvice(pending, "fixture"); got != "" {
+		t.Fatalf("empty current board was delivered: %q", got)
 	}
 }
 

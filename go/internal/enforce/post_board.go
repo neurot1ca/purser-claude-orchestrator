@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"purser-hook/internal/contextio"
+	"purser-hook/internal/fsretry"
 	"purser-hook/internal/lease"
 )
 
@@ -393,7 +394,8 @@ func refreshCachedBoard(response map[string]any, board string) {
 }
 
 func readBoardJSON(path string) map[string]any {
-	b, e := os.ReadFile(path)
+	var b []byte
+	e := fsretry.Retry(func() error { var err error; b, err = os.ReadFile(path); return err }, 2*time.Second)
 	if e != nil || !utf8.Valid(b) {
 		return nil
 	}

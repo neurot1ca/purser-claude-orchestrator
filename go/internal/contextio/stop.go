@@ -18,10 +18,16 @@ const stopSuffix = "\n\nYour previous reply is already visible to the user: writ
 var anchorLine = regexp.MustCompile(`(?m)^(?:\*\*⚓ .+\*\*|> ⚓ \*\*.+\*\*|\*\*> ⚓ \*\*.+\*\*\*\*)$`)
 
 var stopTaskFinalizer func(root, session, transcriptPath string)
+var stopBoardProvider func(root, projectKey string) (string, []string)
 
 // SetStopTaskFinalizer registers the enforcement package's observational Stop finalizer.
 func SetStopTaskFinalizer(finalize func(root, session, transcriptPath string)) {
 	stopTaskFinalizer = finalize
+}
+
+// SetStopBoardProvider registers the delivery-time job board snapshot reader.
+func SetStopBoardProvider(provider func(root, projectKey string) (string, []string)) {
+	stopBoardProvider = provider
 }
 
 // Stop handles context lifecycle notices and the registered enforcement Stop finalizer.
@@ -367,6 +373,17 @@ func dispatchAdvice(p map[string]any, projectKey string) string {
 		return ""
 	}
 	board, hasBoard := p["board"].(string)
+	if hasBoard && stopBoardProvider != nil {
+		var ids []string
+		board, ids = stopBoardProvider(stateRoot(), projectKey)
+		p["board_job_ids"] = stringValues(ids)
+		if board == "" {
+			p["board"] = nil
+			hasBoard = false
+		} else {
+			p["board"] = board
+		}
+	}
 	instruction := BoardLanguageInstruction(stateRoot(), projectKey)
 	if instruction == "" {
 		instruction = "Include this latest job board verbatim:"
@@ -386,6 +403,14 @@ func dispatchAdvice(p map[string]any, projectKey string) string {
 		advice += "\n" + instruction + "\n" + board
 	}
 	return advice
+}
+
+func stringValues(values []string) []any {
+	result := make([]any, len(values))
+	for i, value := range values {
+		result[i] = value
+	}
+	return result
 }
 
 func validStopPending(field string, p map[string]any) bool {

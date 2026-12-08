@@ -16,6 +16,11 @@ const maxTaskUsageToken = 100_000_000
 
 func init() {
 	contextio.SetStopTaskFinalizer(FinalizeStopTask)
+	contextio.SetStopBoardProvider(func(root, project string) (string, []string) {
+		board, ids, _ := projectJobBoard(root, project, time.Now())
+		visible, _, _ := strings.Cut(board, "\nRender this job board ")
+		return visible, ids
+	})
 	// The schema already recognizes this event and its fields; register its
 	// existing usage allowlist with the observation builder.
 	observationFields["CLAUDE_TASK_USAGE_RECORDED"] = fields("claude_task_usage_source claude_task_usage_known claude_task_usage_complete claude_task_input_tokens claude_task_output_tokens claude_task_cache_creation_input_tokens claude_task_cache_read_input_tokens claude_task_total_observed_tokens claude_task_request_count claude_task_usage_boundary claude_task_usage_dedup claude_task_usage_unknown_reason claude_task_subagent_usage_included")

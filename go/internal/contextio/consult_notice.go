@@ -26,6 +26,7 @@ type consultNoticeMeta struct {
 }
 
 var consultJobID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var consultMarkdownDestination = regexp.MustCompile(`\]\((?:<([^>]+)>|([^)\s]+))\)`)
 
 const (
 	consultWakeMarker = "⚓ consult ✓"
@@ -44,7 +45,7 @@ func consultNoticeContext(root, project, session, reply string, wake bool) strin
 	var lines []string
 	scanConsults(root, project, session, wake, func(notice consultNotice) {
 		id := filepath.Base(notice.dir)
-		if strings.Contains(reply, "[consult:"+id+"]") || notice.link != "" && strings.Contains(reply, notice.link) {
+		if strings.Contains(reply, "[consult:"+id+"]") || notice.link != "" && consultAnswerLinked(reply, filepath.Join(notice.dir, "answer.md")) {
 			_ = writeJSONAtomically(filepath.Join(notice.dir, "notice.json"), map[string]any{"job": id, "session": session, "acknowledged": true})
 			return
 		}
@@ -54,6 +55,42 @@ func consultNoticeContext(root, project, session, reply string, wake bool) strin
 		return ""
 	}
 	return "Show each consult notice below as one line. Do not read or summarize its answer file unless the user asks.\n" + strings.Join(lines, "\n")
+}
+
+func consultAnswerLinked(reply, answer string) bool {
+	expected, err := filepath.Abs(answer)
+	if err != nil {
+		return false
+	}
+	expected = filepath.Clean(expected)
+	for _, match := range consultMarkdownDestination.FindAllStringSubmatch(reply, -1) {
+		destination := match[1]
+		if destination == "" {
+			destination = match[2]
+		}
+		u, err := url.Parse(destination)
+		if err != nil || !strings.EqualFold(u.Scheme, "file") || u.Host != "" && !strings.EqualFold(u.Host, "localhost") || u.RawQuery != "" || u.Fragment != "" {
+			continue
+		}
+		path := u.Path
+		if runtime.GOOS == "windows" && len(path) >= 3 && path[0] == '/' && path[2] == ':' {
+			path = path[1:]
+		}
+		path = filepath.Clean(filepath.FromSlash(path))
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(path, expected) {
+				return true
+			}
+		} else if path == expected {
+			return true
+		}
+		if info, err := consultStat(path); err == nil {
+			if expectedInfo, err := consultStat(expected); err == nil && os.SameFile(info, expectedInfo) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // scanConsults shares ownership and artifact checks between normal notices and wake polling.
