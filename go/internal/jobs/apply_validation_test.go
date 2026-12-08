@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"purser-hook/internal/contextio"
+	"purser-hook/internal/testcoverage"
 )
 
 func TestMaintenanceValidationDisablesDownloads(t *testing.T) {
@@ -30,6 +31,171 @@ func TestMaintenanceValidationDisablesDownloads(t *testing.T) {
 		if !found {
 			t.Fatalf("maintenance validation environment lacks %s", want)
 		}
+	}
+}
+
+func TestMaintenanceApplyValidationUsesRecordedModuleAndGo(t *testing.T) {
+	root, repo, record, goPath := maintenanceValidationFixture(t, false)
+	write(t, filepath.Join(repo, ".orchestrator", "profile.toml"), "schema_version = 1\n[validation]\ncommand = \"custom-check --all\"\n")
+	var err error
+	record.Revision, record.Snapshot, err = checkoutRevision(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := validationRepositoryKey(repo)
+	path := validationRecordPath(root, key, record.JobID)
+	if err := writeApplyValidation(path, record); err != nil {
+		t.Fatal(err)
+	}
+	earlier := record
+	earlier.JobID = strings.Repeat("b", 64)
+	earlier.Snapshot = "different-snapshot"
+	earlier.Paths = []string{"main.go"}
+	earlier.Status = "stale"
+	earlierPath := validationRecordPath(root, key, earlier.JobID)
+	if err := writeApplyValidation(earlierPath, earlier); err != nil {
+		t.Fatal(err)
+	}
+	writeMaintenanceEvidence(t, root, record.JobID, "second module", goPath)
+
+	type invocation struct {
+		dir  string
+		env  []string
+		args []string
+	}
+	var calls []invocation
+	prior := runApplyValidationCommand
+	runApplyValidationCommand = func(dir string, env, args []string, _ time.Duration, _ io.Writer, result *applyValidation) error {
+		calls = append(calls, invocation{dir: dir, env: append([]string(nil), env...), args: append([]string(nil), args...)})
+		if len(args) > 1 && args[1] == "test" && result != nil {
+			result.Counts = map[string]int{"tests_passed": 1}
+		}
+		return nil
+	}
+	t.Cleanup(func() { runApplyValidationCommand = prior })
+	if err := RunApplyValidation(root, key, record.JobID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readApplyValidation(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := filepath.Join(repo, "second module")
+	want := [][]string{
+		{goPath, "vet", "-mod=readonly", "-p", "2", "./pkg"},
+		{goPath, "test", "-mod=readonly", "-p", "2", "-json", "./pkg"},
+	}
+	if got.Status != "passed" || len(calls) != len(want) {
+		t.Fatalf("status=%q calls=%#v reason=%q", got.Status, calls, got.Reason)
+	}
+	for i, call := range calls {
+		if call.dir != module || !slices.Equal(call.args, want[i]) {
+			t.Fatalf("call %d = dir %q args %v, want dir %q args %v", i, call.dir, call.args, module, want[i])
+		}
+		for _, item := range []string{"GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off"} {
+			if !slices.Contains(call.env, item) {
+				t.Errorf("call %d environment lacks %q", i, item)
+			}
+		}
+	}
+	if slices.Contains(got.Commands, "sh -c custom-check --all") || slices.Contains(got.Commands, "cmd -c custom-check --all") {
+		t.Fatalf("maintenance validation recorded custom command: %v", got.Commands)
+	}
+	earlierGot, err := readApplyValidation(earlierPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if earlierGot.CoveredBy != "" {
+		t.Fatalf("earlier record was marked covered by %q", earlierGot.CoveredBy)
+	}
+}
+
+func TestMaintenanceApplyValidationFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		evidence     bool
+		nested       bool
+	}{
+		{name: "missing evidence", reason: "maintenance validation evidence is missing or unreadable"},
+		{name: "nested module", reason: "belongs to a nested Go module", evidence: true, nested: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo, record, goPath := maintenanceValidationFixture(t, tc.nested)
+			key := validationRepositoryKey(repo)
+			path := validationRecordPath(root, key, record.JobID)
+			if err := writeApplyValidation(path, record); err != nil {
+				t.Fatal(err)
+			}
+			if tc.evidence {
+				writeMaintenanceEvidence(t, root, record.JobID, "second module", goPath)
+			}
+			calls := 0
+			prior := runApplyValidationCommand
+			runApplyValidationCommand = func(string, []string, []string, time.Duration, io.Writer, *applyValidation) error {
+				calls++
+				return nil
+			}
+			t.Cleanup(func() { runApplyValidationCommand = prior })
+			if err := RunApplyValidation(root, key, record.JobID); err != nil {
+				t.Fatal(err)
+			}
+			got, err := readApplyValidation(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != "failed" || !strings.Contains(got.Reason, tc.reason) || calls != 0 {
+				t.Fatalf("status=%q reason=%q calls=%d", got.Status, got.Reason, calls)
+			}
+		})
+	}
+}
+
+func maintenanceValidationFixture(t *testing.T, nested bool) (string, string, applyValidation, string) {
+	t.Helper()
+	root, repo, record := validationFixture(t, []string{filepath.Join("second module", "pkg", "sample_test.go")})
+	record.Maintenance = true
+	module := filepath.Join(repo, "second module")
+	write(t, filepath.Join(module, "go.mod"), "module example.test/second\n\ngo 1.27\n")
+	write(t, filepath.Join(module, "pkg", "value.go"), "package pkg\nfunc Value() int { return 1 }\n")
+	testPath := filepath.Join(module, "pkg", "sample_test.go")
+	write(t, testPath, "package pkg\nimport \"testing\"\nfunc TestValue(t *testing.T) { if Value() != 1 { t.Fatal(\"bad\") } }\n")
+	if nested {
+		write(t, filepath.Join(module, "pkg", "go.mod"), "module example.test/nested\n\ngo 1.27\n")
+	}
+	git(t, repo, "add", "--all")
+	git(t, repo, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "second module baseline")
+	write(t, testPath, "package pkg\nimport \"testing\"\nfunc TestValue(t *testing.T) { if Value() != 2 { t.Fatal(\"bad\") } }\n")
+	revision, snapshot, err := checkoutRevision(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Revision, record.Snapshot = revision, snapshot
+	goPath, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	goPath, err = filepath.Abs(goPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, repo, record, goPath
+}
+
+func writeMaintenanceEvidence(t *testing.T, stateRoot, jobID, scope, goPath string) {
+	t.Helper()
+	dir := filepath.Join(stateRoot, "codex_exec_mcp", "jobs")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	value := map[string]any{"jobId": jobID, "maintenanceTests": MaintenanceTestRun{
+		JobID: jobID, Before: testcoverage.Evidence{Scope: scope, GoPath: goPath},
+	}}
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, jobID+".json"), data, 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -436,9 +436,9 @@ func stageMaintenancePatch(t *testing.T, state, root string, fake *fakeJobs) {
 		t.Fatal(err)
 	}
 	run := jobs.MaintenanceTestRun{JobID: fake.jobID, BaselineHead: created["head"], BaselineSnapshot: created["snapshot"], Target: 90,
-		Before:     testcoverage.Evidence{Ecosystem: "go", Scope: ".", Flags: "offline", Status: "measured", Counts: testcoverage.Counts{Covered: 2, Executable: 4}, LinesHash: "same-lines"},
-		After:      testcoverage.Evidence{Ecosystem: "go", Scope: ".", Flags: "offline", Status: "measured", Counts: testcoverage.Counts{Covered: 3, Executable: 4}, LinesHash: "same-lines"},
-		AddedTests: []string{"fixture/TestGenerated"}, ExecutedTests: []string{"fixture/TestGenerated"}, NewTests: 1, Revision: revision}
+		Before:     testcoverage.Evidence{Ecosystem: "go", Scope: ".", Flags: "offline", Status: "measured", Counts: testcoverage.Counts{Covered: 2, Executable: 4}, LinesHash: "same-lines", Tests: []string{"fixture/TestBaseline"}},
+		After:      testcoverage.Evidence{Ecosystem: "go", Scope: ".", Flags: "offline", Status: "measured", Counts: testcoverage.Counts{Covered: 3, Executable: 4}, LinesHash: "same-lines", Tests: []string{"fixture/TestBaseline", "fixture/TestGenerated"}},
+		AddedTests: []string{"fixture/TestGenerated"}, ExecutedTests: []string{"fixture/TestGenerated"}, ExecutedTestsSecond: []string{"fixture/TestGenerated"}, GainedLines: 1, NewTests: 1, BaselineTestsPassedAgain: 1, Revision: revision}
 	if target, ok := fake.started["coverage_target_pct"].(float64); ok {
 		run.Target = target
 	}
@@ -446,8 +446,17 @@ func stageMaintenancePatch(t *testing.T, state, root string, fake *fakeJobs) {
 	run.AfterOutput = filepath.Join(state, "after.jsonl")
 	run.BeforeCoverage = filepath.Join(state, "before.coverprofile")
 	run.AfterCoverage = filepath.Join(state, "after.coverprofile")
-	for _, path := range []string{run.BeforeOutput, run.AfterOutput, run.BeforeCoverage, run.AfterCoverage} {
+	run.TargetedCoverage1 = filepath.Join(state, "targeted-1.coverprofile")
+	run.TargetedCoverage2 = filepath.Join(state, "targeted-2.coverprofile")
+	for _, path := range []string{run.BeforeOutput, run.AfterOutput, run.AfterCoverage} {
 		if err = os.WriteFile(path, []byte("{}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beforeProfile := []byte("mode: set\nshape.go:1.1,1.2 1 0\n")
+	targetedProfile := []byte("mode: set\nshape.go:1.1,1.2 1 1\n")
+	for path, data := range map[string][]byte{run.BeforeCoverage: beforeProfile, run.TargetedCoverage1: targetedProfile, run.TargetedCoverage2: targetedProfile} {
+		if err = os.WriteFile(path, data, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -764,5 +773,27 @@ func TestMaintenanceFinalizerRequiresRecordedModule(t *testing.T) {
 		if _, err := testPatchEvidence(state, root, fake.jobID, baseline, false); err == nil {
 			t.Fatalf("invalid selected module %q accepted", module)
 		}
+	}
+	run.Before.Scope, run.After.Scope = ".", "."
+	run.GainedLines = 0
+	if err := job.Set("maintenanceTests", run); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.Write(path, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPatchEvidence(state, root, fake.jobID, baseline, false); err == nil {
+		t.Fatal("evidence without an attributed gain was accepted")
+	}
+	run.GainedLines = 1
+	run.BaselineTestsPassedAgain = 0
+	if err := job.Set("maintenanceTests", run); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.Write(path, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPatchEvidence(state, root, fake.jobID, baseline, false); err == nil {
+		t.Fatal("evidence without baseline test preservation was accepted")
 	}
 }

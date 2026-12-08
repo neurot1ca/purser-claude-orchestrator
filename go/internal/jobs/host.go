@@ -1342,13 +1342,15 @@ func boundedOpenCodeNotes(notes []string) []string {
 
 // MaintenanceTestRun is host evidence; workers cannot write its durable record.
 type MaintenanceTestRun struct {
-	JobID, BaselineHead, BaselineSnapshot string
-	Target                                float64
-	Before, After                         testcoverage.Evidence
-	AddedTests, ExecutedTests             []string
-	Revision, BeforeOutput, AfterOutput   string
-	BeforeCoverage, AfterCoverage         string
-	NewTests                              int
+	JobID, BaselineHead, BaselineSnapshot          string
+	Target                                         float64
+	Before, After                                  testcoverage.Evidence
+	AddedTests, ExecutedTests, ExecutedTestsSecond []string
+	Revision, BeforeOutput, AfterOutput            string
+	BeforeCoverage, AfterCoverage                  string
+	TargetedCoverage1, TargetedCoverage2           string
+	GainedLines, NewTests                          int
+	BaselineTestsPassedAgain                       int
 }
 
 func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *MaintenanceTestRun, generation int64, token string) error {
@@ -1363,12 +1365,18 @@ func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *Ma
 		return errors.New("maintenance worktree baseline moved")
 	}
 	deadline, _ := ctx.Deadline()
-	run.Before = testcoverage.MeasureGoModule(ctx, worktree, time.Until(deadline))
+	if run.Target <= 0 {
+		run.Target = 90
+	}
+	run.Before = testcoverage.MeasureGoModule(ctx, worktree, time.Until(deadline), run.Target)
 	if run.Before.Status != "measured" {
 		_ = UpdateFenced(path, generation, token, []string{"RUNNING"}, func(current *Record) error { return current.Set("maintenanceTests", run) })
 		reason := run.Before.Reason
 		if reason == "" {
 			reason = "Go baseline could not be measured"
+		}
+		if run.Before.Status == "target_reached" {
+			return errors.New(reason)
 		}
 		return fmt.Errorf("%w: %s", ErrCoverageUnknown, reason)
 	}
@@ -1376,12 +1384,6 @@ func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *Ma
 		return current.Set("maintenanceTests", run)
 	}); err != nil {
 		return err
-	}
-	if run.Target <= 0 {
-		run.Target = 90
-	}
-	if 100*float64(run.Before.Counts.Covered)/float64(run.Before.Counts.Executable) >= run.Target {
-		return errors.New("maintenance coverage target already reached")
 	}
 	var repository string
 	job.Get("repoRoot", &repository)
@@ -1427,18 +1429,57 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 		return err
 	}
 	run.After.Raw = ""
-	if !testcoverage.Compare(run.Before, run.After) {
-		return errors.New("maintenance patch has no measured coverage improvement")
+	if !testcoverage.Compatible(run.Before, run.After) {
+		return errors.New("maintenance full-module coverage evidence is incompatible")
 	}
+	afterTests := stringSet(run.After.Tests)
+	for _, identity := range run.Before.Tests {
+		if !afterTests[identity] {
+			return fmt.Errorf("baseline Go test no longer passes: %s", identity)
+		}
+	}
+	run.BaselineTestsPassedAgain = len(run.Before.Tests)
+	fullOutput := run.After.JSONOutput
 	run.AfterOutput = filepath.Join(filepath.Dir(run.BeforeOutput), "after-tests.jsonl")
-	run.ExecutedTests = append([]string(nil), run.After.Tests...)
-	if err = atomicWrite(run.AfterOutput, []byte(run.After.JSONOutput)); err != nil {
+	if err = atomicWrite(run.AfterOutput, []byte(fullOutput)); err != nil {
 		return err
 	}
 	run.After.JSONOutput = ""
 	run.AddedTests, err = addedMaintenanceTests(worktree, run.Before.Scope, delta)
 	if err != nil {
 		return err
+	}
+	targeted1, executed1, err := testcoverage.MeasureGoTests(ctx, modulePath, run.Before.GoPath, run.AddedTests, time.Until(deadline))
+	if err != nil {
+		return err
+	}
+	targeted2, executed2, err := testcoverage.MeasureGoTests(ctx, modulePath, run.Before.GoPath, run.AddedTests, time.Until(deadline))
+	if err != nil {
+		return err
+	}
+	if !sameStrings(executed1, executed2) || !sameStrings(executed1, run.AddedTests) {
+		return errors.New("added Go tests did not pass identically in both targeted runs")
+	}
+	run.ExecutedTests = executed1
+	run.ExecutedTestsSecond = executed2
+	run.TargetedCoverage1 = filepath.Join(filepath.Dir(run.BeforeOutput), "targeted-1.coverprofile")
+	run.TargetedCoverage2 = filepath.Join(filepath.Dir(run.BeforeOutput), "targeted-2.coverprofile")
+	if err = atomicWrite(run.TargetedCoverage1, targeted1); err != nil {
+		return err
+	}
+	if err = atomicWrite(run.TargetedCoverage2, targeted2); err != nil {
+		return err
+	}
+	baselineProfile, err := os.ReadFile(run.BeforeCoverage)
+	if err != nil {
+		return err
+	}
+	run.GainedLines, err = testcoverage.AttributedGoGain(baselineProfile, targeted1, targeted2, modulePath)
+	if err != nil {
+		return err
+	}
+	if run.GainedLines == 0 {
+		return errors.New("added Go tests cover no new executable lines in both targeted runs")
 	}
 	run.NewTests = CountExecutedMaintenanceTests(run.AddedTests, run.ExecutedTests)
 	if run.NewTests == 0 {
@@ -1452,6 +1493,17 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 	return UpdateFenced(path, generation, token, []string{"RUNNING"}, func(current *Record) error {
 		return current.Set("maintenanceTests", run)
 	})
+}
+
+func sameStrings(first, second []string) bool {
+	return strings.Join(first, "\x00") == strings.Join(second, "\x00")
+}
+func stringSet(values []string) map[string]bool {
+	result := make(map[string]bool, len(values))
+	for _, value := range values {
+		result[value] = true
+	}
+	return result
 }
 
 func configureCodexGoCache(args *LaunchArgs, childEnv *[]string, stateRoot, jobTempDir string, writableRoots []any, research bool, protectedRoot string) error {
@@ -1900,9 +1952,9 @@ func finishHostError(path, id string, generation int64, token, code, message str
 }
 
 func maintenanceWorkerDeadline(now, deadline time.Time, baseline time.Duration) (time.Time, error) {
-	reserve := baseline*3/2 + time.Second
+	reserve := baseline*3/2 + 30*time.Second
 	if deadline.Sub(now) < reserve+time.Minute {
-		return time.Time{}, errors.New("insufficient maintenance time for a useful worker run and baseline-duration after-run reserve")
+		return time.Time{}, errors.New("insufficient maintenance time for a useful worker run and full plus targeted after-run verification")
 	}
 	return deadline.Add(-reserve), nil
 }

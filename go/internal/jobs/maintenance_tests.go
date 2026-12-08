@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 
 	"purser-hook/internal/proc"
@@ -80,6 +81,10 @@ func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity Ma
 		if !strings.HasSuffix(strings.ToLower(norm), "_test.go") || module != "" && !strings.HasPrefix(pathScope, moduleScope+"/") {
 			return fmt.Errorf("maintenance edit is outside selected Go test scope: %q", path)
 		}
+		nearest, err := nearestGoModule(root, norm)
+		if err != nil || !sameModulePath(nearest, module) {
+			return fmt.Errorf("maintenance test is not in the selected Go module: %q", path)
+		}
 		entries, err := proc.Hide(exec.Command("git", "-C", root, "ls-tree", "-r", "-z", baseline, "--", norm)).Output()
 		if err != nil {
 			return fmt.Errorf("cannot inspect baseline test source %q: %w", path, err)
@@ -138,6 +143,46 @@ func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity Ma
 		}
 	}
 	return nil
+}
+
+func nearestGoModule(root, path string) (string, error) {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Dir(filepath.Join(rootAbs, filepath.FromSlash(path)))
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			rel, relErr := filepath.Rel(rootAbs, dir)
+			if relErr != nil {
+				return "", relErr
+			}
+			return filepath.ToSlash(rel), nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if dir == rootAbs {
+			return "", nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", nil
+		}
+		dir = parent
+	}
+}
+
+func sameModulePath(first, second string) bool {
+	if first == "." {
+		first = ""
+	}
+	if second == "." {
+		second = ""
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(first, second)
+	}
+	return first == second
 }
 
 func rejectMaintenanceSymlinkParents(root, path string) error {
@@ -475,9 +520,19 @@ func addedMaintenanceTests(root, module string, delta map[string]any) ([]string,
 	}
 	moduleName := ""
 	for _, line := range strings.Split(string(data), "\n") {
+		if comment := strings.Index(line, "//"); comment >= 0 {
+			line = line[:comment]
+		}
 		fields := strings.Fields(line)
 		if len(fields) == 2 && fields[0] == "module" {
-			moduleName = strings.Trim(fields[1], "\"")
+			moduleName = fields[1]
+			if strings.HasPrefix(moduleName, "\"") {
+				if value, err := strconv.Unquote(moduleName); err == nil {
+					moduleName = value
+				} else {
+					moduleName = ""
+				}
+			}
 			break
 		}
 	}

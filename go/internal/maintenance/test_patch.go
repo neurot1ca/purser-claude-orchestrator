@@ -75,8 +75,14 @@ func testPatchEvidence(state, root, id string, baseline maintenanceBaseline, rev
 	if !job.Get("maintenanceTests", &run) || actualID != id || !sameProjectPath(repository, root) || status != "SUCCEEDED" || !maintenance || run.JobID != id || run.BaselineHead != baseline.head || run.BaselineSnapshot != baseline.snapshot || snapshot != run.BaselineSnapshot || sameProjectPath(worktree, root) {
 		return nil, errors.New("maintenance host evidence or isolated baseline is unavailable")
 	}
-	if run.Before.Scope == "" || !testcoverage.Compare(run.Before, run.After) || run.NewTests < 1 || run.NewTests != jobs.CountExecutedMaintenanceTests(run.AddedTests, run.ExecutedTests) {
-		return nil, errors.New("maintenance patch has no measured improvement or executed new tests")
+	if run.Before.Scope == "" || !testcoverage.Compatible(run.Before, run.After) || run.NewTests < 1 || run.NewTests != jobs.CountExecutedMaintenanceTests(run.AddedTests, run.ExecutedTests) || !sameTestIdentities(run.AddedTests, run.ExecutedTests) || !sameTestIdentities(run.AddedTests, run.ExecutedTestsSecond) {
+		return nil, errors.New("maintenance patch has no compatible full run or repeatable added tests")
+	}
+	if run.BaselineTestsPassedAgain < 1 {
+		return nil, errors.New("baseline Go test preservation is not recorded")
+	}
+	if !verifiedGoTestGain(run, worktree) {
+		return nil, errors.New("maintenance patch has no attributed coverage gain")
 	}
 	delta := ledger.ComputeJobDelta(worktree, snapshot)
 	if delta["current_head"] != run.BaselineHead {
@@ -89,7 +95,7 @@ func testPatchEvidence(state, root, id string, baseline maintenanceBaseline, rev
 	if err != nil || revision != run.Revision {
 		return nil, errors.New("maintenance patch revision changed")
 	}
-	for _, path := range []string{run.BeforeOutput, run.AfterOutput, run.BeforeCoverage, run.AfterCoverage} {
+	for _, path := range []string{run.BeforeOutput, run.AfterOutput, run.BeforeCoverage, run.AfterCoverage, run.TargetedCoverage1, run.TargetedCoverage2} {
 		if info, e := os.Stat(path); e != nil || !info.Mode().IsRegular() {
 			return nil, errors.New("maintenance host test artifact missing")
 		}
@@ -102,8 +108,8 @@ func testPatchEvidence(state, root, id string, baseline maintenanceBaseline, rev
 	}
 	proposal := map[string]any{"job_id": id, "thread_id": thread, "project_root": root, "baseline_head": baseline.head, "baseline_snapshot": baseline.snapshot,
 		"changed_paths_sha256": revision, "changed_test_paths": delta["changed_paths"], "before": run.Before, "after": run.After, "new_test_count": run.NewTests,
-		"new_test_identities": run.AddedTests, "coverage_target_pct": run.Target, "expires_at": expires.UTC().Format(time.RFC3339Nano)}
-	proposal["coverage_artifacts"] = []string{run.BeforeCoverage, run.AfterCoverage}
+		"new_test_identities": run.AddedTests, "executed_test_identities": run.ExecutedTests, "executed_test_identities_second_run": run.ExecutedTestsSecond, "gained_line_count": run.GainedLines, "coverage_target_pct": run.Target, "expires_at": expires.UTC().Format(time.RFC3339Nano)}
+	proposal["coverage_artifacts"] = []string{run.BeforeCoverage, run.AfterCoverage, run.TargetedCoverage1, run.TargetedCoverage2}
 	proposal["test_artifacts"] = []string{run.BeforeOutput, run.AfterOutput}
 	if !reviewed {
 		return proposal, nil
@@ -138,6 +144,43 @@ func testPatchEvidence(state, root, id string, baseline maintenanceBaseline, rev
 	sum := sha256.Sum256(data)
 	proposal["review_artifact"], proposal["review_artifact_sha256"] = path, hex.EncodeToString(sum[:])
 	return proposal, nil
+}
+
+func sameTestIdentities(first, second []string) bool {
+	if len(first) != len(second) {
+		return false
+	}
+	seen := make(map[string]int, len(first))
+	for _, identity := range first {
+		seen[identity]++
+	}
+	for _, identity := range second {
+		seen[identity]--
+	}
+	for _, count := range seen {
+		if count != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func verifiedGoTestGain(run jobs.MaintenanceTestRun, worktree string) bool {
+	module := filepath.Join(worktree, filepath.FromSlash(run.Before.Scope))
+	before, err := os.ReadFile(run.BeforeCoverage)
+	if err != nil {
+		return false
+	}
+	first, err := os.ReadFile(run.TargetedCoverage1)
+	if err != nil {
+		return false
+	}
+	second, err := os.ReadFile(run.TargetedCoverage2)
+	if err != nil {
+		return false
+	}
+	gained, err := testcoverage.AttributedGoGain(before, first, second, module)
+	return err == nil && gained > 0 && gained == run.GainedLines
 }
 
 var renameTestProposal = os.Rename

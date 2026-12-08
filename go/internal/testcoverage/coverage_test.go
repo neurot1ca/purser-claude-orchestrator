@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestGoCoverDeduplicatesOverlappingBlockSpans(t *testing.T) {
@@ -83,27 +84,27 @@ func TestComparisonRejectsDenominatorOrScopeMismatch(t *testing.T) {
 	before := Evidence{Ecosystem: "go", Scope: "./pkg", Flags: GoFlags, Counts: Counts{Covered: 3, Executable: 5}, Status: "measured", LinesHash: "same-lines"}
 	after := before
 	after.Counts = Counts{Covered: 4, Executable: 5}
-	if !Compare(before, after) {
+	if !Compatible(before, after) {
 		t.Fatal("compatible improvement rejected")
 	}
 	after.Counts.Executable++
-	if Compare(before, after) {
+	if Compatible(before, after) {
 		t.Fatal("denominator mismatch accepted")
 	}
 	after = before
 	after.Counts.Covered++
 	after.Scope = "./other"
-	if Compare(before, after) {
+	if Compatible(before, after) {
 		t.Fatal("scope mismatch accepted")
 	}
 }
 
-func TestCompareRejectsChangedExecutableLineSet(t *testing.T) {
+func TestCompatibilityRejectsChangedExecutableLineSet(t *testing.T) {
 	before := Evidence{Ecosystem: "go", Scope: "module", Flags: GoFlags, Counts: Counts{Covered: 2, Executable: 4}, Status: "measured", LinesHash: "old"}
 	after := before
 	after.Counts.Covered = 3
 	after.LinesHash = "changed"
-	if Compare(before, after) {
+	if Compatible(before, after) {
 		t.Fatal("coverage improvement with changed executable lines accepted")
 	}
 }
@@ -117,7 +118,7 @@ func TestMeasureGoModuleMixedRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCoverageFixture(t, root, map[string]string{"helper.sh": "#!/bin/sh\n", "helper.py": "print('helper')\n", "helper.js": "console.log('helper')\n", "package.json": "{}\n", "pyproject.toml": "[project]\nname='fixture'\n", "helper.ts": "export const value = 1\n"})
-	got := MeasureGoModule(context.Background(), root, 30*time.Second)
+	got := MeasureGoModule(context.Background(), root, 5*time.Minute, 101)
 	if got.Status != "measured" {
 		t.Fatalf("MeasureProject status=%q; want measured with helper scripts", got.Status)
 	}
@@ -140,14 +141,50 @@ func TestMeasureGoModuleReportsUnavailableOfflineModule(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "broken_test.go"), []byte("package broken\nimport \"testing\"\nfunc TestBroken(t *testing.T) {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	got := MeasureGoModule(context.Background(), root, 15*time.Second)
-	if got.Status != unknown || !strings.Contains(got.Reason, "offline") {
+	got := MeasureGoModule(context.Background(), root, 5*time.Minute, 90)
+	if got.Status != unknown || !strings.Contains(got.Reason, "offline") || !strings.Contains(got.Reason, "example.invalid/missing") {
 		t.Fatalf("evidence=%+v; want concrete offline reason", got)
+	}
+}
+
+func TestMeasureGoTestsRunsOnlyExactIdentities(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("Go tool unavailable")
+	}
+	root := filepath.Join(t.TempDir(), "exact tests")
+	writeCoverageFixture(t, root, map[string]string{"shape_test.go": `package shape
+import "testing"
+func TestChoose(t *testing.T) { if Choose(true) != 1 { t.Fatal("bad") } }
+func TestOther(t *testing.T) { t.Fatal("must not run") }
+`})
+	if err := os.MkdirAll(filepath.Join(root, "other"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "other", "other.go"), []byte("package other\nfunc Value() int { return 1 }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "other", "other_test.go"), []byte("package other\nimport \"testing\"\nfunc TestValue(t *testing.T) { if Value()!=1 { t.Fatal(\"bad\") } }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOFLAGS", "-covermode=atomic")
+	goPath, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, passed, err := MeasureGoTests(context.Background(), root, goPath, []string{"coveragefixture/TestChoose", "coveragefixture/other/TestValue"}, 30*time.Second)
+	if err != nil || strings.Join(passed, ",") != "coveragefixture/TestChoose,coveragefixture/other/TestValue" || strings.Count(string(profile), "mode: atomic") != 1 {
+		t.Fatalf("passed=%v err=%v", passed, err)
+	}
+	if _, covered, err := GoCoverLines(profile, root); err != nil || len(covered) == 0 {
+		t.Fatalf("targeted profile covered=%v err=%v", covered, err)
 	}
 }
 
 func writeCoverageFixture(t *testing.T, root string, extra map[string]string) {
 	t.Helper()
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	files := map[string]string{
 		"go.mod":   "module coveragefixture\n\ngo 1.20\n",
 		"shape.go": "package shape\nfunc Choose(ok bool) int { if ok { return 1 }; return 0 }\n",
@@ -183,5 +220,13 @@ func TestGoFailureDiagnostics(t *testing.T) {
 	}
 	if len(goFailure(nil, []byte(strings.Repeat("x", 10000)), fmt.Errorf("exit status 1"))) > 2003 {
 		t.Fatal("unbounded diagnostic")
+	}
+	reasons := make([]string, 30)
+	for i := range reasons {
+		reasons[i] = fmt.Sprintf("module-%d: %s", i, strings.Repeat("é", 1000))
+	}
+	bounded := boundedReasons(reasons)
+	if len(bounded) != 9 || len(strings.Join(bounded, "; ")) > 3300 || !utf8.ValidString(strings.Join(bounded, "; ")) {
+		t.Fatalf("module diagnostics are not bounded UTF-8: %v", bounded)
 	}
 }

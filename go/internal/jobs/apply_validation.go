@@ -740,13 +740,26 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 	if snapshot != record.Snapshot {
 		return finishValidation(stateRoot, path, &record, "stale", "checkout changed before validation started")
 	}
-	if err = carryUnvalidatedApplyPaths(path, &record); err != nil {
-		return finishValidation(stateRoot, path, &record, "launch_error", err.Error())
+	// Maintenance validates only its own patch; earlier unvalidated paths need
+	// the generic checks, so the next ordinary apply carries them.
+	if !record.Maintenance {
+		if err = carryUnvalidatedApplyPaths(path, &record); err != nil {
+			return finishValidation(stateRoot, path, &record, "launch_error", err.Error())
+		}
 	}
-	goRoot, modules, packages, err := selectValidationPackages(stateRoot, record.Repository, record.Paths)
+	goRoot, modules, packages, err := "", []string(nil), []string(nil), error(nil)
+	maintenanceGo := ""
+	if record.Maintenance {
+		goRoot, modules, packages, maintenanceGo, err = selectMaintenanceValidation(stateRoot, record)
+	} else {
+		goRoot, modules, packages, err = selectValidationPackages(stateRoot, record.Repository, record.Paths)
+	}
 	validationState, validationReason := "", ""
 	if err != nil {
 		validationState, validationReason = validationFailureState(err), err.Error()
+		if record.Maintenance {
+			validationState = "failed"
+		}
 	}
 	record.Packages = boundedValidationIdentifiers(packages)
 	if len(packages) > 0 {
@@ -760,11 +773,11 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 	}
 	profileConfig := profile.LoadProfile(record.Repository)
 	customCommand := ""
-	if profileConfig.ValidationCommand != nil {
+	if !record.Maintenance && profileConfig.ValidationCommand != nil {
 		customCommand = *profileConfig.ValidationCommand
 	}
 	ecosystemCommands := []ecosystemValidationCommand{}
-	if customCommand == "" {
+	if !record.Maintenance && customCommand == "" {
 		ecosystemCommands = selectEcosystemValidationCommands(record.Repository, record.Paths)
 	}
 	if len(packages) == 0 && !touchesPlugin(record.Paths) && customCommand == "" && len(ecosystemCommands) == 0 && validationState == "" {
@@ -786,8 +799,16 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 			pkgs := packagesForModule(packages, goRoot, module)
 			if len(pkgs) > 0 {
 				args := append([]string{"vet", "-p", "2"}, pkgs...)
-				record.Commands = appendValidationCommand(record.Commands, "go "+strings.Join(args, " "))
-				if err = runApplyValidationCommand(module, env, args, validationBudget(len(pkgs)), logFile, nil); err != nil {
+				commandArgs := args
+				if record.Maintenance {
+					commandArgs = append([]string{maintenanceGo, "vet", "-mod=readonly", "-p", "2"}, pkgs...)
+				}
+				recordedArgs := args
+				if record.Maintenance {
+					recordedArgs = commandArgs[1:]
+				}
+				record.Commands = appendValidationCommand(record.Commands, "go "+strings.Join(recordedArgs, " "))
+				if err = runApplyValidationCommand(module, env, commandArgs, validationBudget(len(pkgs)), logFile, nil); err != nil {
 					if errors.Is(err, errTreeUnconfirmed) {
 						return finishValidation(stateRoot, path, &record, "unconfirmed", err.Error())
 					}
@@ -804,8 +825,16 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 				continue
 			}
 			args := append([]string{"test", "-p", "2", "-json"}, pkgs...)
-			record.Commands = appendValidationCommand(record.Commands, "go "+strings.Join(args, " "))
-			if err = runApplyValidationCommand(module, env, args, validationBudget(len(pkgs)), logFile, &record); err != nil {
+			commandArgs := args
+			if record.Maintenance {
+				commandArgs = append([]string{maintenanceGo, "test", "-mod=readonly", "-p", "2", "-json"}, pkgs...)
+			}
+			recordedArgs := args
+			if record.Maintenance {
+				recordedArgs = commandArgs[1:]
+			}
+			record.Commands = appendValidationCommand(record.Commands, "go "+strings.Join(recordedArgs, " "))
+			if err = runApplyValidationCommand(module, env, commandArgs, validationBudget(len(pkgs)), logFile, &record); err != nil {
 				if errors.Is(err, errTreeUnconfirmed) {
 					return finishValidation(stateRoot, path, &record, "unconfirmed", err.Error())
 				}
@@ -815,9 +844,11 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 			}
 			record.testsRan = record.testsRan || err == nil || validationFailureState(err) == "failed"
 		}
-		if lint, lookErr := validationLookPath(lintExecutableName()); lookErr == nil {
-			// Revision is the pre-apply commit: checkoutRevision reads HEAD before the job's changes are committed.
-			record.Lint = runApplyValidationLint(record.Repository, lint, record.Revision, validationEnvironment(stateRoot))
+		if !record.Maintenance {
+			if lint, lookErr := validationLookPath(lintExecutableName()); lookErr == nil {
+				// Revision is the pre-apply commit: checkoutRevision reads HEAD before the job's changes are committed.
+				record.Lint = runApplyValidationLint(record.Repository, lint, record.Revision, validationEnvironment(stateRoot))
+			}
 		}
 	}
 	if customCommand != "" {
@@ -858,7 +889,7 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 			record.testsRan = record.testsRan || err == nil || validationFailureState(err) == "failed"
 		}
 	}
-	if touchesPlugin(record.Paths) {
+	if !record.Maintenance && touchesPlugin(record.Paths) {
 		env := validationEnvironment(stateRoot)
 		claude, lookErr := validationLookPath("claude")
 		if lookErr != nil {
@@ -1578,6 +1609,7 @@ func moduleValidationEnvironment(root, module string, maintenance ...bool) []str
 		env = replaceValidationEnv(env, "GOTOOLCHAIN", "local")
 		env = replaceValidationEnv(env, "GOPROXY", "off")
 		env = replaceValidationEnv(env, "GOSUMDB", "off")
+		env = replaceValidationEnv(env, "GOWORK", "off")
 	}
 	if _, err := os.Stat(filepath.Join(module, "go.mod")); errors.Is(err, os.ErrNotExist) {
 		for i, entry := range env {
@@ -1597,6 +1629,94 @@ type ecosystemValidationCommand struct {
 	tool  string
 	dir   string
 	args  []string
+}
+
+func selectMaintenanceValidation(stateRoot string, record applyValidation) (string, []string, []string, string, error) {
+	job := readJobWithRetry(context.Background(), filepath.Join(stateRoot, "codex_exec_mcp", "jobs"), record.JobID)
+	if job == nil {
+		return "", nil, nil, "", errors.New("maintenance validation evidence is missing or unreadable")
+	}
+	var evidence MaintenanceTestRun
+	if !job.Get("maintenanceTests", &evidence) || evidence.JobID != record.JobID {
+		return "", nil, nil, "", errors.New("maintenance validation evidence is missing or unreadable")
+	}
+	if strings.TrimSpace(evidence.Before.Scope) == "" {
+		return "", nil, nil, "", errors.New("maintenance evidence names no Go module")
+	}
+	if strings.TrimSpace(evidence.Before.GoPath) == "" {
+		return "", nil, nil, "", errors.New("maintenance evidence names no Go executable")
+	}
+	repo, err := filepath.Abs(record.Repository)
+	if err != nil {
+		return "", nil, nil, "", fmt.Errorf("maintenance repository path is invalid: %w", err)
+	}
+	scope := filepath.Clean(filepath.FromSlash(evidence.Before.Scope))
+	if filepath.IsAbs(scope) || scope == ".." || strings.HasPrefix(scope, ".."+string(os.PathSeparator)) {
+		return "", nil, nil, "", errors.New("maintenance evidence names a module outside the repository")
+	}
+	module, err := filepath.Abs(filepath.Join(repo, scope))
+	if err != nil || !validationPathWithin(repo, module) {
+		return "", nil, nil, "", errors.New("maintenance evidence names a module outside the repository")
+	}
+	if _, err = os.Stat(filepath.Join(module, "go.mod")); err != nil {
+		return "", nil, nil, "", errors.New("maintenance module has no go.mod")
+	}
+	goPath, err := filepath.Abs(evidence.Before.GoPath)
+	if err != nil {
+		return "", nil, nil, "", errors.New("maintenance Go executable path is invalid")
+	}
+	if info, statErr := os.Stat(goPath); statErr != nil || info.IsDir() {
+		return "", nil, nil, "", errors.New("maintenance Go executable no longer exists")
+	}
+	packages := make([]string, 0, len(record.Paths))
+	for _, name := range record.Paths {
+		path := filepath.Clean(filepath.FromSlash(name))
+		if filepath.IsAbs(path) || path == ".." || strings.HasPrefix(path, ".."+string(os.PathSeparator)) {
+			return "", nil, nil, "", fmt.Errorf("changed path %q is outside the maintenance module", name)
+		}
+		full := filepath.Join(repo, path)
+		if !validationPathWithin(module, full) {
+			return "", nil, nil, "", fmt.Errorf("changed path %q is outside the maintenance module", name)
+		}
+		for dir := filepath.Dir(full); validationPathWithin(module, dir) && !validationSamePath(module, dir); dir = filepath.Dir(dir) {
+			if _, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil {
+				return "", nil, nil, "", fmt.Errorf("changed path %q belongs to a nested Go module", name)
+			}
+		}
+		if strings.HasSuffix(strings.ToLower(filepath.Base(path)), "_test.go") {
+			rel, relErr := filepath.Rel(module, filepath.Dir(full))
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				return "", nil, nil, "", fmt.Errorf("changed path %q is outside the maintenance module", name)
+			}
+			pkg := "./" + filepath.ToSlash(rel)
+			if rel == "." {
+				pkg = "."
+			}
+			packages = append(packages, pkg)
+		}
+	}
+	sort.Strings(packages)
+	packages = uniqueStrings(packages)
+	if len(packages) == 0 {
+		return "", nil, nil, "", errors.New("maintenance record has no changed test files in its recorded module")
+	}
+	specs := make([]string, 0, len(packages))
+	for _, pkg := range packages {
+		specs = append(specs, module+"|"+pkg)
+	}
+	return repo, []string{module}, specs, goPath, nil
+}
+
+func validationPathWithin(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel))
+}
+
+func validationSamePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 func validationShell(command string) (string, []string, string) {

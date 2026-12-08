@@ -53,9 +53,36 @@ func TestMaintenanceTestDeltaGuards(t *testing.T) {
 		t.Fatal("out-of-module test accepted")
 	}
 	identity.Module = "."
+	write("go.mod", "module \"example.test/root\" // selected module\n\ngo 1.20\n")
+	write("nested/go.mod", "module example.test/nested\n\ngo 1.20\n")
+	write("nested/production.go", "package nested\n")
+	write("nested/nested_test.go", "package nested\nimport \"testing\"\nfunc TestNested(t *testing.T) { if 1 != 1 { t.Error(\"bad\") } }\n")
+	if err := check("nested/nested_test.go"); err == nil {
+		t.Fatal("nested module test accepted for parent module")
+	}
 	write("pkg/vacuous_test.go", "package pkg\nimport \"testing\"\nfunc TestVacuous(t *testing.T) { t.Skip(\"always\") }\n")
 	if err := check("pkg/vacuous_test.go"); err == nil {
 		t.Fatal("unconditional skipped test accepted")
+	}
+}
+
+func TestAddedMaintenanceTestsParsesQuotedModuleWithTrailingComment(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module \"example.test/quoted\" // selected module\n\ngo 1.20\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "pkg"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pkg", "production.go"), []byte("package pkg\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pkg", "added_test.go"), []byte("package pkg\nimport \"testing\"\nfunc TestAdded(t *testing.T) { if 1 != 1 { t.Error(\"bad\") } }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := addedMaintenanceTests(root, ".", map[string]any{"changed_paths": []string{"pkg/added_test.go"}})
+	if err != nil || strings.Join(got, ",") != "example.test/quoted/pkg/TestAdded" {
+		t.Fatalf("tests=%v err=%v", got, err)
 	}
 }
 

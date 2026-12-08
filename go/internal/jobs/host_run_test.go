@@ -39,6 +39,40 @@ func TestHostFakeWorker(t *testing.T) {
 		}
 		code := fmt.Sprintf("package shape\nimport \"testing\"\nfunc TestGenerated(t *testing.T) { if Choose(%s)!=%s { t.Fatal(\"wrong choice\") } }\n", argument, want)
 		path := "generated_test.go"
+		scenario := os.Getenv("PURSER_HOST_MAINTENANCE_SCENARIO")
+		if scenario == "second-target-fails" {
+			code = `package shape
+import ("os"; "strconv"; "testing")
+func TestGenerated(t *testing.T) {
+ path := os.Getenv("MAINTENANCE_TEST_COUNTER")
+ data, _ := os.ReadFile(path)
+ n, _ := strconv.Atoi(string(data))
+ if err := os.WriteFile(path, []byte(strconv.Itoa(n+1)), 0600); err != nil { t.Fatal(err) }
+ if n >= 2 { t.Fatal("second targeted run fails") }
+ if Choose(false) != 0 { t.Fatal("wrong choice") }
+}
+`
+		}
+		if scenario == "baseline-skips" {
+			code = `package shape
+import ("os"; "testing")
+func init() { os.Setenv("SKIP_BASELINE_TEST", "1") }
+func TestGenerated(t *testing.T) {
+ if Choose(false) != 0 { t.Fatal("wrong choice") }
+ if err := os.WriteFile(os.Getenv("MAINTENANCE_TEST_COUNTER"), []byte("passed"), 0600); err != nil { t.Fatal(err) }
+}
+`
+		}
+		if scenario == "noisy-full-run" {
+			code = `package shape
+import ("os"; "testing")
+func init() { os.Setenv("LATER_COVERAGE_RUN", "1") }
+func TestGenerated(t *testing.T) { if Choose(true) != 1 { t.Fatal("wrong choice") } }
+`
+		}
+		if scenario == "first-broken" || scenario == "first-at-target" {
+			path = filepath.Join("b-module", path)
+		}
 		if os.Getenv("PURSER_HOST_MAINTENANCE_SKIPPED") == "1" {
 			code = "package shape\nimport \"os\"\nfunc init() { os.Setenv(\"RUN_EXISTING_TEST\", \"1\") }\n"
 		}
@@ -217,7 +251,7 @@ func TestOpenCodeFakeExecutable(t *testing.T) {
 }
 
 func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
-	for _, mode := range []string{"improvement", "no-improvement", "no-new-tests", "unsupported", "out-of-scope", "argv", "skipped-existing"} {
+	for _, mode := range []string{"improvement", "no-improvement", "no-new-tests", "unsupported", "out-of-scope", "argv", "skipped-existing", "first-broken", "first-at-target", "second-target-fails", "baseline-skips", "noisy-full-run"} {
 		t.Run(mode, func(t *testing.T) {
 			base := jobsScratchDir(t, "maintenance-host-")
 			repo, state := filepath.Join(base, "repo"), filepath.Join(base, "state")
@@ -248,6 +282,28 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 			if mode == "skipped-existing" {
 				write(t, filepath.Join(repo, "skipped_test.go"), "package shape\nimport (\"os\"; \"testing\")\nfunc TestPreviouslySkipped(t *testing.T) { if os.Getenv(\"RUN_EXISTING_TEST\") == \"\" { t.Skip(\"not enabled\") }; if Choose(false) != 0 { t.Fatal(\"wrong\") } }\n")
 			}
+			moduleScope := "."
+			if mode == "first-broken" || mode == "first-at-target" {
+				moduleScope = "b-module"
+				for _, name := range []string{"go.mod", "shape.go", "shape_test.go"} {
+					body, err := os.ReadFile(filepath.Join(repo, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					write(t, filepath.Join(repo, moduleScope, name), string(body))
+				}
+				if mode == "first-broken" {
+					write(t, filepath.Join(repo, "shape.go"), "package shape\nfunc Choose(ok bool) int { return missing }\n")
+				} else {
+					write(t, filepath.Join(repo, "shape_test.go"), "package shape\nimport \"testing\"\nfunc TestPositive(t *testing.T) { if Choose(true)!=1 || Choose(false)!=0 { t.Fatal(\"wrong\") } }\n")
+				}
+			}
+			if mode == "baseline-skips" {
+				write(t, filepath.Join(repo, "shape_test.go"), "package shape\nimport (\"os\"; \"testing\")\nfunc TestPositive(t *testing.T) { if os.Getenv(\"SKIP_BASELINE_TEST\") != \"\" { t.Skip(\"disabled by init\") }; if Choose(true)!=1 { t.Fatal(\"wrong\") } }\n")
+			}
+			if mode == "noisy-full-run" {
+				write(t, filepath.Join(repo, "shape_test.go"), "package shape\nimport (\"os\"; \"testing\")\nfunc TestPositive(t *testing.T) { if Choose(true)!=1 { t.Fatal(\"wrong\") }; if os.Getenv(\"LATER_COVERAGE_RUN\") != \"\" && Choose(false)!=0 { t.Fatal(\"wrong later choice\") } }\n")
+			}
 			git("add", "-A")
 			git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
 			head := git("rev-parse", "HEAD")
@@ -265,6 +321,11 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 			}
 			t.Setenv("PURSER_HOST_FAKE_WORKER", "1")
 			t.Setenv("PURSER_HOST_FAKE_MODE", "maintenance")
+			t.Setenv("PURSER_HOST_MAINTENANCE_SCENARIO", mode)
+			counter := filepath.Join(base, "test-counter")
+			t.Setenv("MAINTENANCE_TEST_COUNTER", counter)
+			t.Setenv("SKIP_BASELINE_TEST", "")
+			t.Setenv("LATER_COVERAGE_RUN", "")
 			t.Setenv("RUN_EXISTING_TEST", "")
 			t.Setenv("PURSER_HOST_MAINTENANCE_SKIPPED", "")
 			if mode == "skipped-existing" {
@@ -334,6 +395,19 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 			job.Get("state", &status)
 			job.Get("errorCode", &code)
 			job.Get("maintenanceTests", &run)
+			var stored map[string]any
+			job.Get("maintenanceTests", &stored)
+			for _, phase := range []string{"Before", "After"} {
+				evidence, ok := stored[phase].(map[string]any)
+				if !ok {
+					t.Fatalf("missing %s evidence", phase)
+				}
+				for key := range evidence {
+					if strings.EqualFold(key, "tests") {
+						t.Fatalf("%s test identities stored in job JSON", phase)
+					}
+				}
+			}
 			if mode == "argv" {
 				data, e := os.ReadFile(filepath.Join(base, "argv.json"))
 				if e != nil || !strings.Contains(string(data), "Host-selected Go module: .") {
@@ -354,14 +428,42 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 				if status != "FAILED" {
 					t.Fatalf("unexpected capture-worker state: %s", status)
 				}
-			} else if mode != "improvement" {
+			} else if mode != "improvement" && moduleScope == "." {
 				if status != "FAILED" || code != "MAINTENANCE_PATCH_REJECTED" {
 					t.Fatalf("non-improving job: %s %s", status, code)
 				}
-			} else if status != "SUCCEEDED" || run.NewTests != 1 || run.After.Counts.Covered <= run.Before.Counts.Covered || run.Revision == "" {
+			} else if status != "SUCCEEDED" || run.NewTests != 1 || run.After.Counts.Covered <= run.Before.Counts.Covered || run.Revision == "" || run.Before.Scope != moduleScope || run.After.Scope != moduleScope || run.BaselineTestsPassedAgain != 1 {
 				t.Fatalf("host evidence: %s %+v", status, run)
 			} else if !strings.Contains(strings.Join(run.Before.NotMeasured, "\n"), "JavaScript (1 files)") || !strings.Contains(strings.Join(run.Before.NotMeasured, "\n"), "TypeScript (1 files)") {
 				t.Fatalf("foreign files missing from maintenance evidence: %#v", run.Before.NotMeasured)
+			}
+			var message string
+			job.Get("message", &message)
+			if mode == "second-target-fails" {
+				data, err := os.ReadFile(counter)
+				if err != nil || string(data) != "3" || !strings.Contains(message, "targeted Go tests failed") {
+					t.Fatalf("targeted retry was not rejected: counter=%s err=%v message=%s", data, err, message)
+				}
+			}
+			if mode == "baseline-skips" {
+				data, err := os.ReadFile(counter)
+				if err != nil || string(data) != "passed" || !strings.Contains(message, "no longer passes") {
+					t.Fatalf("lost baseline pass was not rejected: new test=%s err=%v message=%s", data, err, message)
+				}
+			}
+			if mode == "noisy-full-run" {
+				profiles, err := filepath.Glob(filepath.Join(state, "projects", "*", "maintenance", "reports", "test-gaps", "artifacts", id, "after.coverprofile"))
+				if err != nil || len(profiles) != 1 {
+					t.Fatalf("after profile=%v err=%v", profiles, err)
+				}
+				raw, err := os.ReadFile(profiles[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				counts, err := testcoverage.ParseGoCover(raw, repo)
+				if err != nil || counts.Covered <= run.Before.Counts.Covered || !strings.Contains(message, "cover no new executable lines") {
+					t.Fatalf("noisy gain was not rejected: after=%+v before=%+v err=%v message=%s", counts, run.Before.Counts, err, message)
+				}
 			}
 			if mode == "improvement" {
 				for _, proof := range []struct {
