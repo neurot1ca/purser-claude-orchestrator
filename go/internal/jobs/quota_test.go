@@ -181,7 +181,12 @@ func testQuotaResumeInProcess(t *testing.T, releaseLease bool) {
 		if current["quotaResume"] == true {
 			baseline, err = os.ReadFile(pendingPath)
 			if err != nil {
-				t.Fatal(err)
+				// Windows can briefly lock the file via antivirus or another goroutine.
+				if time.Now().After(until) {
+					t.Fatal(err)
+				}
+				time.Sleep(10 * time.Millisecond)
+				continue
 			}
 			if releaseLease {
 				state, err := lease.New(filepath.Join(root, "projects", "project")).OwnerState(admissionOwner(), float64(time.Now().UnixNano())/1e9)
@@ -210,6 +215,11 @@ func testQuotaResumeInProcess(t *testing.T, releaseLease bool) {
 	}
 	current := recordMap(readJobWithRetry(t.Context(), dir, id))
 	after, err := os.ReadFile(pendingPath)
+	// The finished worker's pending file can stay briefly locked on Windows too.
+	for deadline := time.Now().Add(hostTestWaitBudget(10 * time.Second)); err != nil && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+		after, err = os.ReadFile(pendingPath)
+	}
 	if err != nil || !bytes.Equal(baseline, after) || launches != 2 || current["state"] != "SUCCEEDED" ||
 		current["notBefore"] != nil || current["threadId"] != "original-thread" || current["worktreePath"] != worktree {
 		t.Fatalf("quota resume result: %#v, launches=%d, baseline unchanged=%t, err=%v", current, launches, bytes.Equal(baseline, after), err)
