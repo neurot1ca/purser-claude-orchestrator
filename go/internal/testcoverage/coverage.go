@@ -416,32 +416,114 @@ func AttributedPythonGain(before, first, second []byte) (int, error) {
 	return n, nil
 }
 
+// MeasureProject selects Go first, then a tracked Python project when trusted.
+func MeasureProject(ctx context.Context, worktree, repository string, trusted bool, timeout time.Duration, target float64) Evidence {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	goEvidence, goCandidates := measureGoModule(ctx, worktree, timeout, target)
+	if goEvidence.Status == "measured" {
+		return goEvidence
+	}
+	projects, err := discoverPythonProjects(ctx, worktree)
+	if err == nil && len(projects) == 0 {
+		return goEvidence
+	}
+	reasons := append([]string(nil), goEvidence.NotMeasured...)
+	reasons = append(reasons, "Go: "+shortReason(goEvidence.Reason))
+	result := Unknown("python", "", PythonFlags)
+	if err != nil {
+		result.Reason = "Python project discovery failed: " + shortReason(err.Error())
+	} else if !trusted {
+		result.Reason = "Python measurement needs the project to be trusted"
+	} else {
+		remaining := timeout
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining = time.Until(deadline)
+		}
+		result = MeasurePythonProject(ctx, worktree, repository, remaining, target)
+	}
+	result.NotMeasured = boundedReasons(append(reasons, result.NotMeasured...))
+	if result.Status == "measured" {
+		return result
+	}
+	if result.Status == "target_reached" && (goEvidence.Status == "target_reached" || !goCandidates) {
+		return result
+	}
+	result.Status = unknown
+	result.NotMeasured = boundedReasons(append(result.NotMeasured, "Python: "+shortReason(result.Reason)))
+	result.Reason = "no usable project below target: " + strings.Join(result.NotMeasured, "; ")
+	return result
+}
+
+// MeasureAfter repeats the selected ecosystem measurement in a changed worktree.
+func MeasureAfter(ctx context.Context, worktree string, before Evidence, timeout time.Duration) Evidence {
+	switch before.Ecosystem {
+	case "go":
+		return MeasureGoModuleAt(ctx, filepath.Join(worktree, filepath.FromSlash(before.Scope)), before.Scope, before.GoPath, timeout, before.NotMeasured)
+	case "python":
+		return MeasurePythonProjectAt(ctx, worktree, before, timeout)
+	default:
+		result := Unknown(before.Ecosystem, before.Scope, before.Flags)
+		result.Reason = "unsupported maintenance measurement ecosystem"
+		return result
+	}
+}
+
+// MeasureAddedTests runs only the host-selected added tests for the measured ecosystem.
+func MeasureAddedTests(ctx context.Context, worktree string, before Evidence, files []string, timeout time.Duration) ([]byte, []string, error) {
+	switch before.Ecosystem {
+	case "go":
+		return MeasureGoTests(ctx, filepath.Join(worktree, filepath.FromSlash(before.Scope)), before.GoPath, files, timeout)
+	case "python":
+		return MeasurePythonTests(ctx, worktree, before, files, timeout)
+	default:
+		return nil, nil, errors.New("unsupported maintenance measurement ecosystem")
+	}
+}
+
+// AttributedGain dispatches coverage attribution using the recorded ecosystem.
+func AttributedGain(evidence Evidence, before, first, second []byte, root string) (int, error) {
+	switch evidence.Ecosystem {
+	case "go":
+		return AttributedGoGain(before, first, second, root)
+	case "python":
+		return AttributedPythonGain(before, first, second)
+	default:
+		return 0, errors.New("unsupported maintenance measurement ecosystem")
+	}
+}
+
 const GoFlags = "go test -count=1 -timeout=0 -coverprofile -mod=readonly; GOTOOLCHAIN=local; GOPROXY=off; GOSUMDB=off"
 
 // MeasureGoModule measures Go modules in repository path order and
 // returns the first usable module that is below target.
 func MeasureGoModule(ctx context.Context, root string, timeout time.Duration, target float64) Evidence {
+	result, _ := measureGoModule(ctx, root, timeout, target)
+	return result
+}
+
+func measureGoModule(ctx context.Context, root string, timeout time.Duration, target float64) (Evidence, bool) {
 	result := Unknown("go", "", GoFlags)
 	if timeout <= 0 {
 		result.Reason = "maintenance deadline expired before Go module selection"
-		return result
+		return result, true
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		result.Reason = "repository path cannot be resolved"
-		return result
+		return result, true
 	}
 	goPath, err := exec.LookPath("go")
 	if err != nil {
 		result.Reason = "Go executable is unavailable"
-		return result
+		return result, true
 	}
 	goPath, err = filepath.Abs(goPath)
 	if err != nil {
 		result.Reason = "Go executable path cannot be resolved"
-		return result
+		return result, true
 	}
 	var modules []string
 	var other []string
@@ -500,7 +582,7 @@ func MeasureGoModule(ctx context.Context, root string, timeout time.Duration, ta
 	})
 	if err != nil {
 		result.Reason = "repository inventory failed: " + err.Error()
-		return result
+		return result, true
 	}
 	for i := range other {
 		other[i] = filepath.ToSlash(other[i])
@@ -520,7 +602,7 @@ func MeasureGoModule(ctx context.Context, root string, timeout time.Duration, ta
 	})
 	if len(modules) == 0 {
 		result.Reason = "no Go modules found"
-		return result
+		return result, len(goSources) != 0
 	}
 	var reasons []string
 	measuredAtTarget := 0
@@ -552,7 +634,7 @@ func MeasureGoModule(ctx context.Context, root string, timeout time.Duration, ta
 		}
 		if measured.Status != "measured" {
 			if len(modules) == 1 {
-				return measured
+				return measured, true
 			}
 			reasons = append(reasons, shortReason(moduleRel+" ("+measured.Reason+")"))
 			continue
@@ -563,13 +645,13 @@ func MeasureGoModule(ctx context.Context, root string, timeout time.Duration, ta
 			continue
 		}
 		measured.NotMeasured = boundedModuleReasons(measured.NotMeasured, reasons, modules, absRoot, module)
-		return measured
+		return measured, true
 	}
 	if target > 0 && measuredAtTarget == len(modules) {
 		result.Status = "target_reached"
 		result.NotMeasured = boundedReasons(reasons)
 		result.Reason = "maintenance coverage target already reached"
-		return result
+		return result, true
 	}
 	result.NotMeasured = boundedReasons(reasons)
 	if ctx.Err() != nil {
@@ -577,7 +659,7 @@ func MeasureGoModule(ctx context.Context, root string, timeout time.Duration, ta
 	} else {
 		result.Reason = "no usable Go module below target: " + strings.Join(result.NotMeasured, "; ")
 	}
-	return result
+	return result, true
 }
 
 func hasNestedModule(module, source string, modules []string) bool {

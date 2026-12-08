@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -15,16 +16,19 @@ import (
 	"strings"
 
 	"purser-hook/internal/proc"
+	"purser-hook/internal/testcoverage"
 )
 
 var ErrCoverageUnknown = errors.New("maintenance baseline coverage is unknown")
 
 // MaintenanceTestIdentity is populated from the host's durable job record.
 type MaintenanceTestIdentity struct {
-	JobID      string
-	RecordedID string
-	RecordedBy string
-	Module     string
+	JobID       string
+	RecordedID  string
+	RecordedBy  string
+	Module      string
+	Ecosystem   string
+	Interpreter string
 }
 
 func (i MaintenanceTestIdentity) Valid() bool {
@@ -52,6 +56,9 @@ func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity Ma
 	paths, ok := maintenancePaths(delta["changed_paths"])
 	if !ok || len(paths) == 0 {
 		return fmt.Errorf("maintenance delta has no canonical changed paths")
+	}
+	if identity.Ecosystem == "python" {
+		return validatePythonMaintenanceDelta(root, baseline, paths, identity)
 	}
 	seen := map[string]bool{}
 	for _, path := range paths {
@@ -143,6 +150,117 @@ func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity Ma
 		}
 	}
 	return nil
+}
+
+func validatePythonMaintenanceDelta(root, baseline string, paths []string, identity MaintenanceTestIdentity) error {
+	project := strings.Trim(strings.ReplaceAll(identity.Module, `\`, "/"), "/")
+	if project == "." {
+		project = ""
+	}
+	if identity.Interpreter == "" {
+		return errors.New("recorded Python interpreter is unavailable")
+	}
+	tracked, err := proc.Hide(exec.Command("git", "-C", root, "ls-tree", "-r", "-z", "--name-only", baseline)).Output()
+	if err != nil {
+		return fmt.Errorf("cannot inspect baseline Python tests: %w", err)
+	}
+	var files []string
+	nested := map[string]bool{}
+	markers := map[string]bool{"pyproject.toml": true, "pytest.ini": true, "setup.cfg": true, "tox.ini": true, "setup.py": true}
+	for _, item := range strings.Split(string(tracked), "\x00") {
+		if item == "" {
+			continue
+		}
+		name := filepath.ToSlash(filepath.Clean(item))
+		if !withinMaintenancePath(project, name) {
+			continue
+		}
+		rel := maintenanceProjectRelative(project, name)
+		if markers[strings.ToLower(filepath.Base(name))] {
+			nested[filepath.ToSlash(filepath.Dir(rel))] = true
+		}
+		if maintenancePythonTestPath(name) {
+			files = append(files, name)
+		}
+	}
+	seen := map[string]bool{}
+	var absoluteTests []string
+	for _, raw := range paths {
+		name := strings.ReplaceAll(raw, `\`, "/")
+		clean := filepath.ToSlash(filepath.Clean(name))
+		if clean == "." || strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") || clean != name {
+			return fmt.Errorf("invalid or duplicate maintenance path %q", raw)
+		}
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate maintenance path %q", raw)
+		}
+		seen[key] = true
+		if !maintenancePythonTestPath(clean) || !withinMaintenancePath(project, clean) {
+			return fmt.Errorf("non-test or outside-project maintenance path %q", raw)
+		}
+		rel := maintenanceProjectRelative(project, clean)
+		for dir := filepath.ToSlash(filepath.Dir(rel)); dir != "." && dir != ""; dir = filepath.ToSlash(filepath.Dir(dir)) {
+			if nested[dir] {
+				return fmt.Errorf("maintenance Python test belongs to nested project: %q", raw)
+			}
+		}
+		baseExists := false
+		for _, old := range files {
+			oldRel := maintenanceProjectRelative(project, old)
+			oldDir := filepath.ToSlash(filepath.Dir(oldRel))
+			newDir := filepath.ToSlash(filepath.Dir(rel))
+			if oldDir == "." || oldDir == newDir || strings.HasPrefix(newDir, strings.TrimSuffix(oldDir, "/")+"/") {
+				baseExists = true
+				break
+			}
+		}
+		if !baseExists {
+			return fmt.Errorf("Python test must be in or below a baseline test directory: %q", raw)
+		}
+		listing, err := proc.Hide(exec.Command("git", "-C", root, "ls-tree", "-r", "-z", baseline, "--", clean)).Output()
+		if err != nil || len(listing) != 0 {
+			return fmt.Errorf("maintenance may add only new Python test files: %q", raw)
+		}
+		if err := rejectMaintenanceSymlinkParents(root, clean); err != nil {
+			return err
+		}
+		full := filepath.Join(root, filepath.FromSlash(clean))
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("maintenance Python test is not a regular file: %q", raw)
+		}
+		if err := checkMaintenanceMode(root, baseline, clean); err != nil {
+			return err
+		}
+		absoluteTests = append(absoluteTests, full)
+	}
+	return testcoverage.ValidatePythonTests(context.Background(), identity.Interpreter, absoluteTests)
+}
+
+func maintenancePythonTestPath(path string) bool {
+	base := strings.ToLower(filepath.Base(path))
+	return strings.HasSuffix(base, ".py") && (strings.HasPrefix(base, "test_") || strings.HasSuffix(base, "_test.py"))
+}
+
+func withinMaintenancePath(root, path string) bool {
+	if runtime.GOOS == "windows" {
+		root, path = strings.ToLower(root), strings.ToLower(path)
+	}
+	return root == "" || path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
+}
+
+func maintenanceProjectRelative(root, path string) string {
+	if root == "" {
+		return path
+	}
+	if runtime.GOOS == "windows" {
+		return path[len(root)+1:]
+	}
+	return strings.TrimPrefix(path, root+"/")
 }
 
 func nearestGoModule(root, path string) (string, error) {
@@ -513,7 +631,14 @@ func constructorOnly(body *ast.BlockStmt) bool {
 }
 
 // addedMaintenanceTests attributes execution only to declarations in new files.
-func addedMaintenanceTests(root, module string, delta map[string]any) ([]string, error) {
+func addedMaintenanceTests(root, module, ecosystem string, delta map[string]any) ([]string, error) {
+	if ecosystem == "python" {
+		paths, ok := maintenancePaths(delta["changed_paths"])
+		if !ok {
+			return nil, errors.New("added Python test paths unavailable")
+		}
+		return uniqueStrings(paths), nil
+	}
 	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(module), "go.mod"))
 	if err != nil {
 		return nil, err

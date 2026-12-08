@@ -110,6 +110,105 @@ func TestMaintenanceApplyValidationUsesRecordedModuleAndGo(t *testing.T) {
 	}
 }
 
+func TestMaintenanceApplyValidationSelectsOnlyRecordedPythonTests(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		python, err = exec.LookPath("python")
+	}
+	if err != nil {
+		t.Skip("Python interpreter unavailable for maintenance validation selection")
+	}
+	root, repo, record := validationFixture(t, nil)
+	record.Maintenance = true
+	write(t, filepath.Join(repo, "backend", "pyproject.toml"), "[project]\nname='backend'\n")
+	write(t, filepath.Join(repo, "backend", "app.py"), "def value(): return 1\n")
+	write(t, filepath.Join(repo, "backend", "tests", "test_new.py"), "from app import value\ndef test_value(): assert value() == 1\n")
+	git(t, repo, "add", "--all")
+	git(t, repo, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "python test baseline")
+	record.Revision, record.Snapshot, err = checkoutRevision(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Paths = []string{"backend/tests/test_new.py"}
+	key := validationRepositoryKey(repo)
+	path := validationRecordPath(root, key, record.JobID)
+	if err := writeApplyValidation(path, record); err != nil {
+		t.Fatal(err)
+	}
+	evidence := MaintenanceTestRun{JobID: record.JobID, Before: testcoverage.Evidence{
+		Ecosystem: "python", Scope: "backend", Flags: testcoverage.PythonFlags, Status: "measured",
+		Counts: testcoverage.Counts{Covered: 1, Executable: 1}, LinesHash: "python-lines",
+		Python: &testcoverage.PythonConfig{Interpreter: python, ProjectRoot: "backend", PytestCov: true, XDist: true},
+	}}
+	jobDir := filepath.Join(root, "codex_exec_mcp", "jobs")
+	if err := os.MkdirAll(jobDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	jobData, err := json.Marshal(map[string]any{"jobId": record.JobID, "maintenanceTests": evidence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, record.JobID+".json"), jobData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	prior := runApplyValidationCommand
+	runApplyValidationCommand = func(_ string, _ []string, args []string, _ time.Duration, _ io.Writer, _ *applyValidation) error {
+		calls = append(calls, append([]string(nil), args...))
+		return nil
+	}
+	t.Cleanup(func() { runApplyValidationCommand = prior })
+	if err := RunApplyValidation(root, key, record.JobID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readApplyValidation(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir := filepath.Join(repo, "backend")
+	wantTail := []string{"-m", "pytest", "--rootdir=" + wantDir, "-o", "junit_family=xunit1", "-p", "no:cacheprovider", "-p", "no:randomly", "--no-cov", "-n", "0", "tests/test_new.py"}
+	if got.Status != "passed" || len(calls) != 1 || len(calls[0]) != len(wantTail)+1 || calls[0][0] != python || !slices.Equal(calls[0][1:], wantTail) {
+		t.Fatalf("status=%q calls=%v reason=%q", got.Status, calls, got.Reason)
+	}
+	if !slices.Contains(got.Commands, "python "+strings.Join(wantTail, " ")) || slices.Contains(got.Commands, "go test") || slices.Contains(got.Commands, "go vet") {
+		t.Fatalf("Python validation command selection = %v", got.Commands)
+	}
+}
+
+func TestMaintenancePythonValidationRejectsMissingInterpreterOrProject(t *testing.T) {
+	root, _, record := validationFixture(t, nil)
+	record.Maintenance = true
+	jobDir := filepath.Join(root, "codex_exec_mcp", "jobs")
+	if err := os.MkdirAll(jobDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, scope, project, interpreter, reason string
+	}{
+		{name: "interpreter", scope: "backend", project: "backend", reason: "maintenance Python interpreter is unavailable"},
+		{name: "project", scope: "missing", project: "missing", interpreter: executable, reason: "maintenance Python project no longer exists"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := MaintenanceTestRun{JobID: record.JobID, Before: testcoverage.Evidence{Ecosystem: "python", Scope: tc.scope, Python: &testcoverage.PythonConfig{Interpreter: tc.interpreter, ProjectRoot: tc.project}}}
+			data, err := json.Marshal(map[string]any{"jobId": record.JobID, "maintenanceTests": evidence})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(jobDir, record.JobID+".json"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = selectMaintenanceValidation(root, record)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("error=%v, want %q", err, tc.reason)
+			}
+		})
+	}
+}
+
 func TestMaintenanceApplyValidationFailsClosed(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string

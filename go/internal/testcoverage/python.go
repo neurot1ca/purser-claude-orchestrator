@@ -117,7 +117,10 @@ func MeasurePythonTests(ctx context.Context, worktree string, before Evidence, t
 		if filepath.IsAbs(file) || filepath.Clean(file) == ".." || strings.HasPrefix(filepath.ToSlash(filepath.Clean(file)), "../") {
 			return nil, nil, fmt.Errorf("invalid targeted Python test path %q", file)
 		}
-		files[i] = pythonRepoPath(cfg.ProjectRoot, file)
+		files[i] = filepath.ToSlash(filepath.Clean(file))
+		if cfg.ProjectRoot != "." && !withinPythonDir(cfg.ProjectRoot, files[i]) {
+			return nil, nil, fmt.Errorf("targeted Python test is outside recorded project: %s", file)
+		}
 	}
 	project, err := rediscoverPythonProject(ctx, worktree, cfg.ProjectRoot)
 	if err != nil {
@@ -140,6 +143,43 @@ func MeasurePythonTests(ctx context.Context, worktree string, before Evidence, t
 		}
 	}
 	return data, passed, err
+}
+
+// PythonTestInvocation builds the same isolated pytest invocation for post-apply validation.
+// Files are repository-relative paths; returned paths and environment are rooted at worktree.
+func PythonTestInvocation(worktree string, before Evidence, testFiles []string) (string, []string, []string, error) {
+	if before.Ecosystem != "python" || before.Python == nil || len(testFiles) == 0 {
+		return "", nil, nil, errors.New("recorded Python measurement configuration and test files are required")
+	}
+	cfg := *before.Python
+	project, err := rediscoverPythonProject(context.Background(), worktree, cfg.ProjectRoot)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	files := uniqueSorted(testFiles)
+	args := pythonTestArgs(worktree, project, cfg)
+	for _, file := range files {
+		clean := filepath.ToSlash(filepath.Clean(file))
+		if filepath.IsAbs(file) || clean == ".." || strings.HasPrefix(clean, "../") || cfg.ProjectRoot != "." && !withinPythonDir(cfg.ProjectRoot, clean) {
+			return "", nil, nil, fmt.Errorf("invalid targeted Python test path %q", file)
+		}
+		args = append(args, pythonProjectRelative(cfg.ProjectRoot, clean))
+	}
+	return filepath.Join(worktree, filepath.FromSlash(cfg.ProjectRoot)), args, pythonEnv(worktree, project), nil
+}
+
+func pythonTestArgs(worktree string, project pythonProject, cfg PythonConfig) []string {
+	args := []string{"-m", "pytest", "--rootdir=" + filepath.Join(worktree, filepath.FromSlash(project.root)), "-o", "junit_family=xunit1", "-p", "no:cacheprovider", "-p", "no:randomly"}
+	for _, nested := range project.nested {
+		args = append(args, "--ignore="+filepath.Join(worktree, filepath.FromSlash(nested)))
+	}
+	if cfg.PytestCov {
+		args = append(args, "--no-cov")
+	}
+	if cfg.XDist {
+		args = append(args, "-n", "0")
+	}
+	return args
 }
 
 func rediscoverPythonProject(ctx context.Context, worktree, scope string) (pythonProject, error) {
@@ -563,16 +603,8 @@ func executePython(ctx context.Context, worktree string, p pythonProject, cfg Py
 	if err = os.WriteFile(rc, []byte(text), 0600); err != nil {
 		return nil, nil, nil, err
 	}
-	args := []string{"-m", "coverage", "run", "--rcfile=" + rc, "-m", "pytest", "--rootdir=" + root, "--junitxml=" + junit, "--basetemp=" + filepath.Join(scratch, "pytest-tmp"), "-o", "junit_family=xunit1", "-p", "no:cacheprovider", "-p", "no:randomly"}
-	for _, nested := range p.nested {
-		args = append(args, "--ignore="+filepath.Join(worktree, filepath.FromSlash(nested)))
-	}
-	if cfg.PytestCov {
-		args = append(args, "--no-cov")
-	}
-	if cfg.XDist {
-		args = append(args, "-n", "0")
-	}
+	args := append([]string{"-m", "coverage", "run", "--rcfile=" + rc}, pythonTestArgs(worktree, p, cfg)...)
+	args = append(args, "--junitxml="+junit, "--basetemp="+filepath.Join(scratch, "pytest-tmp"))
 	for _, file := range files {
 		args = append(args, pythonProjectRelative(p.root, file))
 	}
@@ -743,14 +775,16 @@ func pythonProjectRelative(project, file string) string {
 func pythonRepoPath(project, file string) string {
 	project = filepath.ToSlash(filepath.Clean(project))
 	file = filepath.ToSlash(filepath.Clean(file))
-	if project != "." && !withinPythonDir(project, file) {
-		return filepath.ToSlash(filepath.Join(project, file))
+	if project == "." {
+		return file
 	}
-	return file
+	return filepath.ToSlash(filepath.Join(project, file))
 }
 
 // ValidatePythonTests statically verifies outcome checks in added Python tests.
 func ValidatePythonTests(ctx context.Context, python string, files []string) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	if python == "" || len(files) == 0 {
 		return errors.New("Python interpreter and test files are required")
 	}

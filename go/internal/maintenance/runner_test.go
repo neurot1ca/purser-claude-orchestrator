@@ -473,6 +473,119 @@ func stageMaintenancePatch(t *testing.T, state, root string, fake *fakeJobs) {
 	}
 }
 
+func TestMaintenancePythonEvidenceRechecksAttributedGain(t *testing.T) {
+	python := maintenancePythonWithCoverage()
+	if python == "" {
+		t.Skip("Python interpreter unavailable for maintenance evidence validation")
+	}
+	root, state := filepath.Join(t.TempDir(), "repository"), maintenanceScratch(t)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) string {
+		t.Helper()
+		out, err := proc.Hide(exec.Command("git", append([]string{"-C", root}, args...)...)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-q")
+	runGit("config", "user.name", "fixture")
+	runGit("config", "user.email", "fixture@example.invalid")
+	for name, body := range map[string]string{
+		"backend/pyproject.toml":     "[project]\nname='backend'\n",
+		"backend/app.py":             "def value():\n    return 1\n",
+		"backend/tests/test_base.py": "from app import value\ndef test_base():\n    assert value() == 1\n",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit("add", "-A")
+	runGit("commit", "-qm", "baseline")
+	id := strings.Repeat("d", 64)
+	created, err := ledger.CreateJobWorktree(root, id, filepath.Join(state, "wt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree := created["path"]
+	newTest := "backend/tests/test_added.py"
+	if err := os.WriteFile(filepath.Join(worktree, filepath.FromSlash(newTest)), []byte("from app import value\ndef test_added():\n    assert value() == 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	revision, err := ledger.JobChangedPathsSHA256(worktree, created["snapshot"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := testcoverage.Evidence{Ecosystem: "python", Scope: "backend", Flags: testcoverage.PythonFlags, Status: "measured", LinesHash: "python-source-lines", Counts: testcoverage.Counts{Covered: 2, Executable: 3}, Python: &testcoverage.PythonConfig{Interpreter: python, ProjectRoot: "backend"}}
+	after := evidence
+	after.Counts.Covered = 3
+	run := jobs.MaintenanceTestRun{JobID: id, BaselineHead: created["head"], BaselineSnapshot: created["snapshot"], Before: evidence, After: after,
+		AddedTests: []string{"tests/test_added.py/test_added/test_added"}, ExecutedTests: []string{"tests/test_added.py/test_added/test_added"}, ExecutedTestsSecond: []string{"tests/test_added.py/test_added/test_added"},
+		GainedLines: 1, NewTests: 1, BaselineTestsPassedAgain: 1, Revision: revision}
+	artifacts := filepath.Join(state, "artifacts")
+	if err := os.MkdirAll(artifacts, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run.BeforeOutput, run.AfterOutput = filepath.Join(artifacts, "before.jsonl"), filepath.Join(artifacts, "after.jsonl")
+	run.BeforeCoverage, run.AfterCoverage = filepath.Join(artifacts, "before.json"), filepath.Join(artifacts, "after.json")
+	run.TargetedCoverage1, run.TargetedCoverage2 = filepath.Join(artifacts, "targeted-1.json"), filepath.Join(artifacts, "targeted-2.json")
+	coverageBefore := []byte(`{"files":{"backend/app.py":{"executed_lines":[1,2],"missing_lines":[3]}}}`)
+	coverageAfter := []byte(`{"files":{"backend/app.py":{"executed_lines":[1,2,3],"missing_lines":[]}}}`)
+	for path, data := range map[string][]byte{run.BeforeOutput: []byte("{}"), run.AfterOutput: []byte("{}"), run.BeforeCoverage: coverageBefore, run.AfterCoverage: coverageAfter, run.TargetedCoverage1: coverageAfter, run.TargetedCoverage2: coverageAfter} {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobPath := filepath.Join(state, "codex_exec_mcp", "jobs", id+".json")
+	writeJob := func() {
+		t.Helper()
+		if err := writeJSONAtomic(jobPath, map[string]any{"jobId": id, "state": "SUCCEEDED", "repoRoot": root, "threadId": "python-thread", "acceptedAt": float64(time.Now().UnixNano()) / 1e9,
+			"worktreePath": worktree, "snapshot": created["snapshot"], "maintenance_test_job": true, "maintenance_identity_source": "host", "maintenance_job_id": id, "maintenanceTests": run}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	baseline := maintenanceBaseline{head: created["head"], snapshot: created["snapshot"]}
+	writeJob()
+	if _, err := testPatchEvidence(state, root, id, baseline, false); err != nil {
+		t.Fatalf("valid Python host evidence rejected: %v", err)
+	}
+	run.GainedLines = 2
+	writeJob()
+	if _, err := testPatchEvidence(state, root, id, baseline, false); err == nil || !strings.Contains(err.Error(), "attributed coverage gain") {
+		t.Fatalf("tampered Python gain accepted: %v", err)
+	}
+}
+
+func maintenancePythonWithCoverage() string {
+	for _, name := range []string{"python3", "python"} {
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+			if dir == "" {
+				continue
+			}
+			candidate := filepath.Join(dir, name)
+			if runtime.GOOS == "windows" && strings.Contains(strings.ToLower(candidate), `\windowsapps\`) {
+				continue
+			}
+			if info, err := os.Stat(candidate); err != nil || info.IsDir() {
+				continue
+			}
+			if exec.Command(candidate, "-c", "import pytest,coverage").Run() == nil {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
 func reviewMaintenancePatch(ctx context.Context, state, id string, _ map[string]any) error {
 	if ctx.Err() != nil {
 		return ctx.Err()

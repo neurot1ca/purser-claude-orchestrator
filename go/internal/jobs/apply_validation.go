@@ -25,6 +25,7 @@ import (
 	"purser-hook/internal/pluginroot"
 	"purser-hook/internal/proc"
 	"purser-hook/internal/profile"
+	"purser-hook/internal/testcoverage"
 	"purser-hook/internal/waiter"
 )
 
@@ -749,8 +750,12 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 	}
 	goRoot, modules, packages, err := "", []string(nil), []string(nil), error(nil)
 	maintenanceGo := ""
+	var maintenanceCommand *maintenanceValidationCommand
 	if record.Maintenance {
-		goRoot, modules, packages, maintenanceGo, err = selectMaintenanceValidation(stateRoot, record)
+		var selected maintenanceValidation
+		selected, err = selectMaintenanceValidation(stateRoot, record)
+		goRoot, modules, packages, maintenanceGo = selected.root, selected.modules, selected.packages, selected.goPath
+		maintenanceCommand = selected.command
 	} else {
 		goRoot, modules, packages, err = selectValidationPackages(stateRoot, record.Repository, record.Paths)
 	}
@@ -780,7 +785,7 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 	if !record.Maintenance && customCommand == "" {
 		ecosystemCommands = selectEcosystemValidationCommands(record.Repository, record.Paths)
 	}
-	if len(packages) == 0 && !touchesPlugin(record.Paths) && customCommand == "" && len(ecosystemCommands) == 0 && validationState == "" {
+	if len(packages) == 0 && !touchesPlugin(record.Paths) && customCommand == "" && len(ecosystemCommands) == 0 && maintenanceCommand == nil && validationState == "" {
 		return finishValidation(stateRoot, path, &record, "skipped", "no Go packages or plugin paths were changed")
 	}
 	logPath := filepath.Join(filepath.Dir(path), id+".log")
@@ -844,12 +849,24 @@ func RunApplyValidation(stateRoot, key, id string) (resultErr error) {
 			}
 			record.testsRan = record.testsRan || err == nil || validationFailureState(err) == "failed"
 		}
+
 		if !record.Maintenance {
 			if lint, lookErr := validationLookPath(lintExecutableName()); lookErr == nil {
 				// Revision is the pre-apply commit: checkoutRevision reads HEAD before the job's changes are committed.
 				record.Lint = runApplyValidationLint(record.Repository, lint, record.Revision, validationEnvironment(stateRoot))
 			}
 		}
+	}
+	if maintenanceCommand != nil {
+		check := maintenanceCommand
+		record.Commands = appendValidationCommand(record.Commands, check.label+" "+strings.Join(check.args[1:], " "))
+		if err = runApplyValidationCommand(check.dir, check.env, check.args, validationBudget(0), logFile, nil); err != nil {
+			if errors.Is(err, errTreeUnconfirmed) {
+				return finishValidation(stateRoot, path, &record, "unconfirmed", err.Error())
+			}
+			setValidationOutcome(&validationState, &validationReason, validationFailureState(err), check.label+" failed")
+		}
+		record.testsRan = record.testsRan || err == nil || validationFailureState(err) == "failed"
 	}
 	if customCommand != "" {
 		shell, shellArgs, tool := validationShell(customCommand)
@@ -1631,62 +1648,109 @@ type ecosystemValidationCommand struct {
 	args  []string
 }
 
-func selectMaintenanceValidation(stateRoot string, record applyValidation) (string, []string, []string, string, error) {
+type maintenanceValidation struct {
+	root, goPath      string
+	modules, packages []string
+	command           *maintenanceValidationCommand
+}
+
+type maintenanceValidationCommand struct {
+	label, dir string
+	args, env  []string
+}
+
+func selectMaintenanceValidation(stateRoot string, record applyValidation) (maintenanceValidation, error) {
 	job := readJobWithRetry(context.Background(), filepath.Join(stateRoot, "codex_exec_mcp", "jobs"), record.JobID)
 	if job == nil {
-		return "", nil, nil, "", errors.New("maintenance validation evidence is missing or unreadable")
+		return maintenanceValidation{}, errors.New("maintenance validation evidence is missing or unreadable")
 	}
 	var evidence MaintenanceTestRun
 	if !job.Get("maintenanceTests", &evidence) || evidence.JobID != record.JobID {
-		return "", nil, nil, "", errors.New("maintenance validation evidence is missing or unreadable")
-	}
-	if strings.TrimSpace(evidence.Before.Scope) == "" {
-		return "", nil, nil, "", errors.New("maintenance evidence names no Go module")
-	}
-	if strings.TrimSpace(evidence.Before.GoPath) == "" {
-		return "", nil, nil, "", errors.New("maintenance evidence names no Go executable")
+		return maintenanceValidation{}, errors.New("maintenance validation evidence is missing or unreadable")
 	}
 	repo, err := filepath.Abs(record.Repository)
 	if err != nil {
-		return "", nil, nil, "", fmt.Errorf("maintenance repository path is invalid: %w", err)
+		return maintenanceValidation{}, fmt.Errorf("maintenance repository path is invalid: %w", err)
+	}
+	if evidence.Before.Ecosystem == "python" {
+		if strings.TrimSpace(evidence.Before.Scope) == "" {
+			return maintenanceValidation{}, errors.New("maintenance Python project is unavailable")
+		}
+		if evidence.Before.Python == nil || strings.TrimSpace(evidence.Before.Python.Interpreter) == "" {
+			return maintenanceValidation{}, errors.New("maintenance Python interpreter is unavailable")
+		}
+		if evidence.Before.Python.ProjectRoot != evidence.Before.Scope {
+			return maintenanceValidation{}, errors.New("maintenance Python project does not match measured scope")
+		}
+		projectRel := filepath.Clean(filepath.FromSlash(evidence.Before.Python.ProjectRoot))
+		if filepath.IsAbs(projectRel) || projectRel == ".." || strings.HasPrefix(projectRel, ".."+string(os.PathSeparator)) {
+			return maintenanceValidation{}, errors.New("maintenance Python project is outside the repository")
+		}
+		project, err := filepath.Abs(filepath.Join(repo, projectRel))
+		if err != nil || !validationPathWithin(repo, project) {
+			return maintenanceValidation{}, errors.New("maintenance Python project is outside the repository")
+		}
+		if info, statErr := os.Stat(project); statErr != nil || !info.IsDir() {
+			return maintenanceValidation{}, errors.New("maintenance Python project no longer exists")
+		}
+		if info, statErr := os.Stat(evidence.Before.Python.Interpreter); statErr != nil || info.IsDir() {
+			return maintenanceValidation{}, errors.New("maintenance Python interpreter no longer exists")
+		}
+		for _, name := range record.Paths {
+			path := filepath.Clean(filepath.FromSlash(name))
+			if filepath.IsAbs(path) || !validationPathWithin(project, filepath.Join(repo, path)) || !maintenancePythonTestPath(path) {
+				return maintenanceValidation{}, fmt.Errorf("changed path %q is outside the selected Python tests", name)
+			}
+		}
+		dir, args, env, err := testcoverage.PythonTestInvocation(repo, evidence.Before, record.Paths)
+		if err != nil {
+			return maintenanceValidation{}, err
+		}
+		return maintenanceValidation{command: &maintenanceValidationCommand{label: "python", dir: dir, args: append([]string{evidence.Before.Python.Interpreter}, args...), env: env}}, nil
+	}
+	if strings.TrimSpace(evidence.Before.Scope) == "" {
+		return maintenanceValidation{}, errors.New("maintenance evidence names no Go module")
+	}
+	if strings.TrimSpace(evidence.Before.GoPath) == "" {
+		return maintenanceValidation{}, errors.New("maintenance evidence names no Go executable")
 	}
 	scope := filepath.Clean(filepath.FromSlash(evidence.Before.Scope))
 	if filepath.IsAbs(scope) || scope == ".." || strings.HasPrefix(scope, ".."+string(os.PathSeparator)) {
-		return "", nil, nil, "", errors.New("maintenance evidence names a module outside the repository")
+		return maintenanceValidation{}, errors.New("maintenance evidence names a module outside the repository")
 	}
 	module, err := filepath.Abs(filepath.Join(repo, scope))
 	if err != nil || !validationPathWithin(repo, module) {
-		return "", nil, nil, "", errors.New("maintenance evidence names a module outside the repository")
+		return maintenanceValidation{}, errors.New("maintenance evidence names a module outside the repository")
 	}
 	if _, err = os.Stat(filepath.Join(module, "go.mod")); err != nil {
-		return "", nil, nil, "", errors.New("maintenance module has no go.mod")
+		return maintenanceValidation{}, errors.New("maintenance module has no go.mod")
 	}
 	goPath, err := filepath.Abs(evidence.Before.GoPath)
 	if err != nil {
-		return "", nil, nil, "", errors.New("maintenance Go executable path is invalid")
+		return maintenanceValidation{}, errors.New("maintenance Go executable path is invalid")
 	}
 	if info, statErr := os.Stat(goPath); statErr != nil || info.IsDir() {
-		return "", nil, nil, "", errors.New("maintenance Go executable no longer exists")
+		return maintenanceValidation{}, errors.New("maintenance Go executable no longer exists")
 	}
 	packages := make([]string, 0, len(record.Paths))
 	for _, name := range record.Paths {
 		path := filepath.Clean(filepath.FromSlash(name))
 		if filepath.IsAbs(path) || path == ".." || strings.HasPrefix(path, ".."+string(os.PathSeparator)) {
-			return "", nil, nil, "", fmt.Errorf("changed path %q is outside the maintenance module", name)
+			return maintenanceValidation{}, fmt.Errorf("changed path %q is outside the maintenance module", name)
 		}
 		full := filepath.Join(repo, path)
 		if !validationPathWithin(module, full) {
-			return "", nil, nil, "", fmt.Errorf("changed path %q is outside the maintenance module", name)
+			return maintenanceValidation{}, fmt.Errorf("changed path %q is outside the maintenance module", name)
 		}
 		for dir := filepath.Dir(full); validationPathWithin(module, dir) && !validationSamePath(module, dir); dir = filepath.Dir(dir) {
 			if _, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil {
-				return "", nil, nil, "", fmt.Errorf("changed path %q belongs to a nested Go module", name)
+				return maintenanceValidation{}, fmt.Errorf("changed path %q belongs to a nested Go module", name)
 			}
 		}
 		if strings.HasSuffix(strings.ToLower(filepath.Base(path)), "_test.go") {
 			rel, relErr := filepath.Rel(module, filepath.Dir(full))
 			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-				return "", nil, nil, "", fmt.Errorf("changed path %q is outside the maintenance module", name)
+				return maintenanceValidation{}, fmt.Errorf("changed path %q is outside the maintenance module", name)
 			}
 			pkg := "./" + filepath.ToSlash(rel)
 			if rel == "." {
@@ -1698,13 +1762,13 @@ func selectMaintenanceValidation(stateRoot string, record applyValidation) (stri
 	sort.Strings(packages)
 	packages = uniqueStrings(packages)
 	if len(packages) == 0 {
-		return "", nil, nil, "", errors.New("maintenance record has no changed test files in its recorded module")
+		return maintenanceValidation{}, errors.New("maintenance record has no changed test files in its recorded module")
 	}
 	specs := make([]string, 0, len(packages))
 	for _, pkg := range packages {
 		specs = append(specs, module+"|"+pkg)
 	}
-	return repo, []string{module}, specs, goPath, nil
+	return maintenanceValidation{root: repo, modules: []string{module}, packages: specs, goPath: goPath}, nil
 }
 
 func validationPathWithin(root, path string) bool {

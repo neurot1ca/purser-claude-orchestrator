@@ -647,8 +647,13 @@ func runHostGeneration(dir, jobID string, generation int64, token string, option
 		if err = prepareMaintenanceTests(ctx, path, worktreePath, maintenanceRun, generation, token); err != nil {
 			return finishHostStartError(dir, jobID, generation, token, cancelled.Load(), ctx.Err(), err)
 		}
-		module := maintenanceRun.Before.Scope
-		prompt += fmt.Sprintf("\n\nHost-selected Go module: %s. Add only new _test.go files in production package directories under this module. Do not edit existing files or anything outside this module.", module)
+		if maintenanceRun.Before.Ecosystem == "python" {
+			project := maintenanceRun.Before.Scope
+			prompt += fmt.Sprintf("\n\nHost-selected Python project: %s. Add only new test_*.py or *_test.py files in directories that already contain a tracked project test, or below those directories. Use pytest. Do not edit existing files or add conftest.py, __init__.py, data files, or files outside this project.", project)
+		} else {
+			module := maintenanceRun.Before.Scope
+			prompt += fmt.Sprintf("\n\nHost-selected Go module: %s. Add only new _test.go files in production package directories under this module. Do not edit existing files or anything outside this module.", module)
+		}
 	}
 	var commandArgs []string
 	if agent == "codex" && consult != nil {
@@ -1368,7 +1373,9 @@ func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *Ma
 	if run.Target <= 0 {
 		run.Target = 90
 	}
-	run.Before = testcoverage.MeasureGoModule(ctx, worktree, time.Until(deadline), run.Target)
+	var repository string
+	job.Get("repoRoot", &repository)
+	run.Before = testcoverage.MeasureProject(ctx, worktree, repository, profile.LoadProfile(repository).Trusted, time.Until(deadline), run.Target)
 	if run.Before.Status != "measured" {
 		_ = UpdateFenced(path, generation, token, []string{"RUNNING"}, func(current *Record) error { return current.Set("maintenanceTests", run) })
 		reason := run.Before.Reason
@@ -1385,8 +1392,6 @@ func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *Ma
 	}); err != nil {
 		return err
 	}
-	var repository string
-	job.Get("repoRoot", &repository)
 	artifacts := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(path))), "projects", contextio.ProjectKey(repository), "maintenance", "reports", "test-gaps", "artifacts", run.JobID)
 	if err = os.MkdirAll(artifacts, 0700); err != nil {
 		return err
@@ -1410,7 +1415,11 @@ func prepareMaintenanceTests(ctx context.Context, path, worktree string, run *Ma
 
 func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *MaintenanceTestRun, generation int64, token string) error {
 	delta := ledger.ComputeJobDelta(worktree, run.BaselineSnapshot)
-	identity := MaintenanceTestIdentity{JobID: run.JobID, RecordedID: run.JobID, RecordedBy: "host", Module: run.Before.Scope}
+	interpreter := ""
+	if run.Before.Python != nil {
+		interpreter = run.Before.Python.Interpreter
+	}
+	identity := MaintenanceTestIdentity{JobID: run.JobID, RecordedID: run.JobID, RecordedBy: "host", Module: run.Before.Scope, Ecosystem: run.Before.Ecosystem, Interpreter: interpreter}
 	if err := ValidateMaintenanceTestDelta(worktree, delta, identity); err != nil {
 		return err
 	}
@@ -1422,8 +1431,7 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 		return err
 	}
 	deadline, _ := ctx.Deadline()
-	modulePath := filepath.Join(worktree, filepath.FromSlash(run.Before.Scope))
-	run.After = testcoverage.MeasureGoModuleAt(ctx, modulePath, run.Before.Scope, run.Before.GoPath, time.Until(deadline), run.Before.NotMeasured)
+	run.After = testcoverage.MeasureAfter(ctx, worktree, run.Before, time.Until(deadline))
 	run.AfterCoverage = filepath.Join(filepath.Dir(run.BeforeOutput), "after.coverprofile")
 	if err = atomicWrite(run.AfterCoverage, []byte(run.After.Raw)); err != nil {
 		return err
@@ -1435,7 +1443,7 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 	afterTests := stringSet(run.After.Tests)
 	for _, identity := range run.Before.Tests {
 		if !afterTests[identity] {
-			return fmt.Errorf("baseline Go test no longer passes: %s", identity)
+			return fmt.Errorf("baseline %s test no longer passes: %s", run.Before.Ecosystem, identity)
 		}
 	}
 	run.BaselineTestsPassedAgain = len(run.Before.Tests)
@@ -1445,20 +1453,32 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 		return err
 	}
 	run.After.JSONOutput = ""
-	run.AddedTests, err = addedMaintenanceTests(worktree, run.Before.Scope, delta)
+	added, err := addedMaintenanceTests(worktree, run.Before.Scope, run.Before.Ecosystem, delta)
 	if err != nil {
 		return err
 	}
-	targeted1, executed1, err := testcoverage.MeasureGoTests(ctx, modulePath, run.Before.GoPath, run.AddedTests, time.Until(deadline))
+	targetedFiles := added
+	if run.Before.Ecosystem == "go" {
+		run.AddedTests = added
+	}
+	targeted1, executed1, err := testcoverage.MeasureAddedTests(ctx, worktree, run.Before, targetedFiles, time.Until(deadline))
 	if err != nil {
 		return err
 	}
-	targeted2, executed2, err := testcoverage.MeasureGoTests(ctx, modulePath, run.Before.GoPath, run.AddedTests, time.Until(deadline))
+	targeted2, executed2, err := testcoverage.MeasureAddedTests(ctx, worktree, run.Before, targetedFiles, time.Until(deadline))
 	if err != nil {
 		return err
 	}
-	if !sameStrings(executed1, executed2) || !sameStrings(executed1, run.AddedTests) {
-		return errors.New("added Go tests did not pass identically in both targeted runs")
+	if !sameStrings(executed1, executed2) || run.Before.Ecosystem == "go" && !sameStrings(executed1, run.AddedTests) {
+		return fmt.Errorf("added %s tests did not pass identically in both targeted runs", run.Before.Ecosystem)
+	}
+	run.AddedTests = executed1
+	if run.Before.Ecosystem == "python" {
+		for _, identity := range run.AddedTests {
+			if !afterTests[identity] {
+				return fmt.Errorf("added Python test did not pass in the full after-run: %s", identity)
+			}
+		}
 	}
 	run.ExecutedTests = executed1
 	run.ExecutedTestsSecond = executed2
@@ -1474,12 +1494,12 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 	if err != nil {
 		return err
 	}
-	run.GainedLines, err = testcoverage.AttributedGoGain(baselineProfile, targeted1, targeted2, modulePath)
+	run.GainedLines, err = testcoverage.AttributedGain(run.Before, baselineProfile, targeted1, targeted2, filepath.Join(worktree, filepath.FromSlash(run.Before.Scope)))
 	if err != nil {
 		return err
 	}
 	if run.GainedLines == 0 {
-		return errors.New("added Go tests cover no new executable lines in both targeted runs")
+		return fmt.Errorf("added %s tests cover no new executable lines in both targeted runs", run.Before.Ecosystem)
 	}
 	run.NewTests = CountExecutedMaintenanceTests(run.AddedTests, run.ExecutedTests)
 	if run.NewTests == 0 {

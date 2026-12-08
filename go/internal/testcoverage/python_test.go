@@ -43,6 +43,47 @@ func TestPythonDiscoveryUsesTrackedTestsAndNearestProject(t *testing.T) {
 	}
 }
 
+func TestMeasureProjectSelectionAndTrust(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		python, trusted bool
+		status          string
+	}{
+		{name: "untrusted Go only at target", status: "target_reached"},
+		{name: "untrusted Python project", python: true, status: "unknown"},
+		{name: "both at target", python: true, trusted: true, status: "target_reached"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.trusted {
+				pythonWithCoverage(t)
+			}
+			root := t.TempDir()
+			files := map[string]string{
+				"go.mod":      "module selectionfixture\n\ngo 1.23\n",
+				"app.go":      "package fixture\nfunc Value() int { return 1 }\n",
+				"app_test.go": "package fixture\nimport \"testing\"\nfunc TestValue(t *testing.T) { if Value() != 1 { t.Fatal(\"bad\") } }\n",
+			}
+			if tc.python {
+				files["python/pytest.ini"] = "[pytest]\n"
+				files["python/app.py"] = "def value(): return 1\n"
+				files["python/test_app.py"] = "from app import value\ndef test_value(): assert value() == 1\n"
+			}
+			writePythonProject(t, root, files)
+			got := MeasureProject(context.Background(), root, root, tc.trusted, 3*time.Minute, 90)
+			if got.Status != tc.status {
+				t.Fatalf("selection=%+v", got)
+			}
+			trustReason := strings.Contains(got.Reason, "Python measurement needs the project to be trusted")
+			if trustReason != (tc.python && !tc.trusted) {
+				t.Fatalf("unexpected trust reason: %+v", got)
+			}
+			if !tc.python && got.Ecosystem != "go" {
+				t.Fatalf("Go-only evidence changed ecosystem: %+v", got)
+			}
+		})
+	}
+}
+
 func TestPythonCoverageGainAndStrictJSON(t *testing.T) {
 	coverage := func(lines ...int) []byte {
 		var encoded []string
@@ -77,6 +118,16 @@ func TestPythonJUnitPathsAndBoundaries(t *testing.T) {
 		if _, _, _, err := parseJUnitDetails(data, root, p, []string{"nested/tests/test_x.py"}); err == nil {
 			t.Fatalf("accepted outside case %s", file)
 		}
+	}
+}
+
+func TestPythonJUnitProjectNameIsNotStrippedFromProjectRelativePath(t *testing.T) {
+	root := t.TempDir()
+	p := pythonProject{root: "backend"}
+	data := []byte(`<testsuites><testsuite><testcase file="backend/tests/test_x.py" classname="test_x" name="test_ok"/></testsuite></testsuites>`)
+	passed, failed, skipped, err := parseJUnitDetails(data, root, p, []string{"backend/backend/tests/test_x.py"})
+	if err != nil || failed != "" || skipped != "" || len(passed) != 1 || passed[0] != "backend/tests/test_x.py/test_x/test_ok" {
+		t.Fatalf("passed=%v failed=%q skipped=%q err=%v", passed, failed, skipped, err)
 	}
 }
 
@@ -164,11 +215,11 @@ func TestMeasurePythonRealNestedWorktree(t *testing.T) {
 	if !Compatible(before, after) || after.Counts.Covered <= before.Counts.Covered || len(after.Tests) != 2 {
 		t.Fatalf("after-run missed untracked test: %+v", after)
 	}
-	first, _, err := MeasurePythonTests(context.Background(), worktree, before, []string{"tests/test_new.py"}, time.Minute)
+	first, _, err := MeasurePythonTests(context.Background(), worktree, before, []string{"nested/tests/test_new.py"}, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, passed, err := MeasurePythonTests(context.Background(), worktree, before, []string{"tests/test_new.py"}, time.Minute)
+	second, passed, err := MeasurePythonTests(context.Background(), worktree, before, []string{"nested/tests/test_new.py"}, time.Minute)
 	if err != nil || len(passed) != 1 {
 		t.Fatalf("identities=%v err=%v", passed, err)
 	}

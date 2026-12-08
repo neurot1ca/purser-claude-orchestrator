@@ -386,7 +386,11 @@ func RunAndPersistReport(r Runner, state, repository, reportType string) (string
 		if hostJob, readErr := jobs.Read(filepath.Join(state, "codex_exec_mcp", "jobs", jobID+".json")); readErr == nil {
 			var evidence struct{ Before testcoverage.Evidence }
 			if hostJob.Get("maintenanceTests", &evidence) && evidence.Before.Scope != "" {
-				limitations = "Go module " + evidence.Before.Scope + " measured. " + limitations
+				if evidence.Before.Ecosystem == "python" {
+					limitations = "Python project " + evidence.Before.Scope + " measured. " + limitations
+				} else {
+					limitations = "Go module " + evidence.Before.Scope + " measured. " + limitations
+				}
 				if len(evidence.Before.NotMeasured) != 0 {
 					limitations += " Not measured: " + strings.Join(evidence.Before.NotMeasured, ", ") + "."
 				}

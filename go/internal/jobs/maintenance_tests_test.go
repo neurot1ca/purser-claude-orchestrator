@@ -80,9 +80,80 @@ func TestAddedMaintenanceTestsParsesQuotedModuleWithTrailingComment(t *testing.T
 	if err := os.WriteFile(filepath.Join(root, "pkg", "added_test.go"), []byte("package pkg\nimport \"testing\"\nfunc TestAdded(t *testing.T) { if 1 != 1 { t.Error(\"bad\") } }\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := addedMaintenanceTests(root, ".", map[string]any{"changed_paths": []string{"pkg/added_test.go"}})
+	got, err := addedMaintenanceTests(root, ".", "go", map[string]any{"changed_paths": []string{"pkg/added_test.go"}})
 	if err != nil || strings.Join(got, ",") != "example.test/quoted/pkg/TestAdded" {
 		t.Fatalf("tests=%v err=%v", got, err)
+	}
+}
+
+func TestPythonMaintenanceDeltaGuards(t *testing.T) {
+	python := hostPythonWithCoverage()
+	if python == "" {
+		t.Skip("Python interpreter unavailable for AST validation")
+	}
+	root := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := proc.Hide(exec.Command("git", append([]string{"-C", root}, args...)...)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "-q")
+	run("config", "user.name", "fixture")
+	run("config", "user.email", "fixture@example.invalid")
+	write := func(path, body string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testBody := "def test_existing():\n    assert True\n"
+	write("backend/pyproject.toml", "[project]\nname='backend'\n")
+	write("backend/tests/test_existing.py", testBody)
+	write("backend/test_root.py", testBody)
+	write("backend/nested/pyproject.toml", "[project]\nname='nested'\n")
+	write("backend/nested/tests/test_nested.py", "def test_nested(): assert True\n")
+	run("add", "-A")
+	run("commit", "-qm", "baseline")
+	baseline := run("rev-parse", "HEAD")
+	id := MaintenanceTestIdentity{JobID: "job", RecordedID: "job", RecordedBy: "host", Module: "backend", Ecosystem: "python", Interpreter: python}
+	check := func(path string) error {
+		t.Helper()
+		return ValidateMaintenanceTestDelta(root, map[string]any{"status": "OK", "baseline_head": baseline, "changed_paths": []string{path}}, id)
+	}
+	write("backend/tests/test_new.py", "def test_new():\n    assert 1 == 1\n")
+	if err := check("backend/tests/test_new.py"); err != nil {
+		t.Fatalf("valid Python test rejected: %v", err)
+	}
+	write("backend/new_directory/test_new.py", "def test_new():\n    assert 1 == 1\n")
+	if err := check("backend/new_directory/test_new.py"); err != nil {
+		t.Fatalf("root baseline test did not allow a descendant directory: %v", err)
+	}
+	write("backend/tests/test_no_outcome.py", "def test_new():\n    value = 1\n")
+	if err := check("backend/tests/test_no_outcome.py"); err == nil {
+		t.Fatal("test without outcome check accepted")
+	}
+	write("backend/tests/conftest.py", "")
+	if err := check("backend/tests/conftest.py"); err == nil {
+		t.Fatal("conftest accepted")
+	}
+	write("outside/tests/test_new.py", "def test_new(): assert True\n")
+	if err := check("outside/tests/test_new.py"); err == nil {
+		t.Fatal("outside project test accepted")
+	}
+	write("backend/nested/tests/test_new.py", "def test_new(): assert True\n")
+	if err := check("backend/nested/tests/test_new.py"); err == nil {
+		t.Fatal("nested project test accepted")
+	}
+	write("backend/tests/test_existing.py", "def test_existing():\n    assert False\n")
+	if err := check("backend/tests/test_existing.py"); err == nil {
+		t.Fatal("existing test edit accepted")
 	}
 }
 

@@ -75,20 +75,25 @@ func testPatchEvidence(state, root, id string, baseline maintenanceBaseline, rev
 	if !job.Get("maintenanceTests", &run) || actualID != id || !sameProjectPath(repository, root) || status != "SUCCEEDED" || !maintenance || run.JobID != id || run.BaselineHead != baseline.head || run.BaselineSnapshot != baseline.snapshot || snapshot != run.BaselineSnapshot || sameProjectPath(worktree, root) {
 		return nil, errors.New("maintenance host evidence or isolated baseline is unavailable")
 	}
-	if run.Before.Scope == "" || !testcoverage.Compatible(run.Before, run.After) || run.NewTests < 1 || run.NewTests != jobs.CountExecutedMaintenanceTests(run.AddedTests, run.ExecutedTests) || !sameTestIdentities(run.AddedTests, run.ExecutedTests) || !sameTestIdentities(run.AddedTests, run.ExecutedTestsSecond) {
+	newTests := jobs.CountExecutedMaintenanceTests(run.AddedTests, run.ExecutedTests)
+	if run.Before.Scope == "" || !testcoverage.Compatible(run.Before, run.After) || run.NewTests < 1 || run.NewTests != newTests || !sameTestIdentities(run.AddedTests, run.ExecutedTests) || !sameTestIdentities(run.AddedTests, run.ExecutedTestsSecond) {
 		return nil, errors.New("maintenance patch has no compatible full run or repeatable added tests")
 	}
 	if run.BaselineTestsPassedAgain < 1 {
-		return nil, errors.New("baseline Go test preservation is not recorded")
+		return nil, fmt.Errorf("baseline %s test preservation is not recorded", run.Before.Ecosystem)
 	}
-	if !verifiedGoTestGain(run, worktree) {
+	if !verifiedMaintenanceTestGain(run, worktree) {
 		return nil, errors.New("maintenance patch has no attributed coverage gain")
 	}
 	delta := ledger.ComputeJobDelta(worktree, snapshot)
 	if delta["current_head"] != run.BaselineHead {
 		return nil, errors.New("maintenance worktree HEAD moved")
 	}
-	if err = jobs.ValidateMaintenanceTestDelta(worktree, delta, jobs.MaintenanceTestIdentity{JobID: id, RecordedID: recordedID, RecordedBy: source, Module: run.Before.Scope}); err != nil {
+	interpreter := ""
+	if run.Before.Python != nil {
+		interpreter = run.Before.Python.Interpreter
+	}
+	if err = jobs.ValidateMaintenanceTestDelta(worktree, delta, jobs.MaintenanceTestIdentity{JobID: id, RecordedID: recordedID, RecordedBy: source, Module: run.Before.Scope, Ecosystem: run.Before.Ecosystem, Interpreter: interpreter}); err != nil {
 		return nil, err
 	}
 	revision, err := ledger.JobChangedPathsSHA256(worktree, snapshot)
@@ -165,7 +170,7 @@ func sameTestIdentities(first, second []string) bool {
 	return true
 }
 
-func verifiedGoTestGain(run jobs.MaintenanceTestRun, worktree string) bool {
+func verifiedMaintenanceTestGain(run jobs.MaintenanceTestRun, worktree string) bool {
 	module := filepath.Join(worktree, filepath.FromSlash(run.Before.Scope))
 	before, err := os.ReadFile(run.BeforeCoverage)
 	if err != nil {
@@ -179,7 +184,7 @@ func verifiedGoTestGain(run jobs.MaintenanceTestRun, worktree string) bool {
 	if err != nil {
 		return false
 	}
-	gained, err := testcoverage.AttributedGoGain(before, first, second, module)
+	gained, err := testcoverage.AttributedGain(run.Before, before, first, second, module)
 	return err == nil && gained > 0 && gained == run.GainedLines
 }
 

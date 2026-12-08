@@ -33,15 +33,25 @@ func TestHostFakeWorker(t *testing.T) {
 	output := os.Args[len(os.Args)-1]
 	mode := os.Getenv("PURSER_HOST_FAKE_MODE")
 	if mode == "maintenance" {
-		argument, want := "false", "0"
-		if os.Getenv("PURSER_HOST_MAINTENANCE_NO_GAIN") == "1" {
-			argument, want = "true", "1"
-		}
-		code := fmt.Sprintf("package shape\nimport \"testing\"\nfunc TestGenerated(t *testing.T) { if Choose(%s)!=%s { t.Fatal(\"wrong choice\") } }\n", argument, want)
-		path := "generated_test.go"
-		scenario := os.Getenv("PURSER_HOST_MAINTENANCE_SCENARIO")
-		if scenario == "second-target-fails" {
-			code = `package shape
+		if os.Getenv("PURSER_HOST_MAINTENANCE_PYTHON") == "1" {
+			path := filepath.Join("backend", "backend", "tests", "test_new.py")
+			code := "from backend.app import choose\ndef test_choose_false():\n    assert choose(False) == 0\n"
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(code), 0600); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			argument, want := "false", "0"
+			if os.Getenv("PURSER_HOST_MAINTENANCE_NO_GAIN") == "1" {
+				argument, want = "true", "1"
+			}
+			code := fmt.Sprintf("package shape\nimport \"testing\"\nfunc TestGenerated(t *testing.T) { if Choose(%s)!=%s { t.Fatal(\"wrong choice\") } }\n", argument, want)
+			path := "generated_test.go"
+			scenario := os.Getenv("PURSER_HOST_MAINTENANCE_SCENARIO")
+			if scenario == "second-target-fails" {
+				code = `package shape
 import ("os"; "strconv"; "testing")
 func TestGenerated(t *testing.T) {
  path := os.Getenv("MAINTENANCE_TEST_COUNTER")
@@ -52,9 +62,9 @@ func TestGenerated(t *testing.T) {
  if Choose(false) != 0 { t.Fatal("wrong choice") }
 }
 `
-		}
-		if scenario == "baseline-skips" {
-			code = `package shape
+			}
+			if scenario == "baseline-skips" {
+				code = `package shape
 import ("os"; "testing")
 func init() { os.Setenv("SKIP_BASELINE_TEST", "1") }
 func TestGenerated(t *testing.T) {
@@ -62,33 +72,34 @@ func TestGenerated(t *testing.T) {
  if err := os.WriteFile(os.Getenv("MAINTENANCE_TEST_COUNTER"), []byte("passed"), 0600); err != nil { t.Fatal(err) }
 }
 `
-		}
-		if scenario == "noisy-full-run" {
-			code = `package shape
+			}
+			if scenario == "noisy-full-run" {
+				code = `package shape
 import ("os"; "testing")
 func init() { os.Setenv("LATER_COVERAGE_RUN", "1") }
 func TestGenerated(t *testing.T) { if Choose(true) != 1 { t.Fatal("wrong choice") } }
 `
-		}
-		if scenario == "first-broken" || scenario == "first-at-target" {
-			path = filepath.Join("b-module", path)
-		}
-		if os.Getenv("PURSER_HOST_MAINTENANCE_SKIPPED") == "1" {
-			code = "package shape\nimport \"os\"\nfunc init() { os.Setenv(\"RUN_EXISTING_TEST\", \"1\") }\n"
-		}
-		if os.Getenv("PURSER_HOST_MAINTENANCE_OUT_OF_SCOPE") == "1" {
-			path = filepath.Join("foreign", "foreign_test.go")
-			code = "package foreign\nimport \"testing\"\nfunc TestForeign(t *testing.T) { if 1 != 2 { t.Fatal(\"wrong\") } }\n"
-			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			}
+			if scenario == "first-broken" || scenario == "first-at-target" {
+				path = filepath.Join("b-module", path)
+			}
+			if os.Getenv("PURSER_HOST_MAINTENANCE_SKIPPED") == "1" {
+				code = "package shape\nimport \"os\"\nfunc init() { os.Setenv(\"RUN_EXISTING_TEST\", \"1\") }\n"
+			}
+			if os.Getenv("PURSER_HOST_MAINTENANCE_OUT_OF_SCOPE") == "1" {
+				path = filepath.Join("foreign", "foreign_test.go")
+				code = "package foreign\nimport \"testing\"\nfunc TestForeign(t *testing.T) { if 1 != 2 { t.Fatal(\"wrong\") } }\n"
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if os.Getenv("PURSER_HOST_MAINTENANCE_NO_NEW") == "1" {
+				path = "shape_test.go"
+				code = "package shape\nimport \"testing\"\nfunc TestPositive(t *testing.T) { if Choose(true)!=1 || Choose(false)!=0 { t.Fatal(\"wrong choice\") } }\n"
+			}
+			if err := os.WriteFile(path, []byte(code), 0600); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if os.Getenv("PURSER_HOST_MAINTENANCE_NO_NEW") == "1" {
-			path = "shape_test.go"
-			code = "package shape\nimport \"testing\"\nfunc TestPositive(t *testing.T) { if Choose(true)!=1 || Choose(false)!=0 { t.Fatal(\"wrong choice\") } }\n"
-		}
-		if err := os.WriteFile(path, []byte(code), 0600); err != nil {
-			t.Fatal(err)
 		}
 	}
 	if mode == "leaf" {
@@ -493,6 +504,132 @@ func TestHostMaintenanceMeasuresIsolatedImprovement(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHostMaintenanceFallsThroughToTrustedPython(t *testing.T) {
+	python := hostPythonWithCoverage()
+	if python == "" {
+		t.Skip("real pytest/coverage host fixture unavailable: Python interpreter not found")
+	}
+	for _, trusted := range []bool{true, false} {
+		name := "untrusted"
+		if trusted {
+			name = "trusted"
+		}
+		t.Run(name, func(t *testing.T) {
+			base := jobsScratchDir(t, "maintenance-python-host-")
+			repo, state := filepath.Join(base, "repo"), filepath.Join(base, "state")
+			if err := os.MkdirAll(repo, 0700); err != nil {
+				t.Fatal(err)
+			}
+			git := func(args ...string) string {
+				t.Helper()
+				out, err := proc.Hide(exec.Command("git", append([]string{"-c", "core.longpaths=true", "-C", repo}, args...)...)).CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v %s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			git("init", "-q")
+			git("config", "core.autocrlf", "false")
+			write(t, filepath.Join(repo, "go.mod"), "module maintenancefallback\n\ngo 1.23\n")
+			write(t, filepath.Join(repo, "fallback.go"), "package maintenancefallback\nfunc Value() int { return 1 }\n")
+			write(t, filepath.Join(repo, "fallback_test.go"), "package maintenancefallback\nimport \"testing\"\nfunc TestValue(t *testing.T) { if Value() != 1 { t.Fatal(\"bad\") } }\n")
+			write(t, filepath.Join(repo, "backend", "pyproject.toml"), "[project]\nname='backend'\n")
+			write(t, filepath.Join(repo, "backend", "backend", "app.py"), "def choose(flag):\n    if flag:\n        return 1\n    return 0\n")
+			write(t, filepath.Join(repo, "backend", "backend", "tests", "test_existing.py"), "from backend.app import choose\ndef test_true():\n    assert choose(True) == 1\n")
+			git("add", "-A")
+			git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
+			head := git("rev-parse", "HEAD")
+			snapshot, err := ledger.CheckoutSnapshot(repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if trusted {
+				user := filepath.Join(base, "userhome")
+				t.Setenv("HOME", user)
+				t.Setenv("USERPROFILE", user)
+				t.Setenv("APPDATA", user)
+				profilePath := filepath.Join(user, ".orchestrator", "config.toml")
+				write(t, profilePath, fmt.Sprintf("schema_version = 1\n[trust]\npaths = [%q]\n", filepath.ToSlash(repo)))
+			}
+			t.Setenv("PURSER_HOST_FAKE_WORKER", "1")
+			t.Setenv("PURSER_HOST_FAKE_MODE", "maintenance")
+			t.Setenv("PURSER_HOST_MAINTENANCE_PYTHON", "1")
+			executable, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var id string
+			call := "00000000-0000-4000-8000-000000000001"
+			if !trusted {
+				call = "00000000-0000-4000-8000-000000000002"
+			}
+			_, _, err = Start(state, map[string]any{"call": call, "cwd": repo, "worktree": true, "sandbox": "workspace-write", "jobPhase": "implementation", "prompt": "Write behavior tests toward coverage_target_pct 90", "timeoutSeconds": 600}, StartOptions{Validation: StartValidationOptions{Agent: "codex", FixedAgent: true}, Launch: func(jobID string, generation int64, token string) error {
+				id = jobID
+				markers := filepath.Join(state, "maintenance", "jobs")
+				if err := os.MkdirAll(markers, 0700); err != nil {
+					return err
+				}
+				writeHostTestJSON(t, filepath.Join(markers, id+".json"), MaintenanceTestRun{JobID: id, BaselineHead: head, BaselineSnapshot: snapshot, Target: 90})
+				options := HostOptions{StateRoot: state, HostContained: true, WorkerCommand: func(args LaunchArgs) ([]string, error) {
+					return []string{executable, "-test.run=^TestHostFakeWorker$", "--", args.OutputPath}, nil
+				}}
+				_, err := RunHostGeneration(filepath.Join(state, "codex_exec_mcp", "jobs"), id, generation, token, options)
+				return err
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			job, err := Read(filepath.Join(state, "codex_exec_mcp", "jobs", id+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var status, code string
+			var run MaintenanceTestRun
+			job.Get("state", &status)
+			job.Get("errorCode", &code)
+			job.Get("maintenanceTests", &run)
+			t.Logf("maintenance host job id=%s state=%s", id, status)
+			if trusted {
+				if status != "SUCCEEDED" || run.Before.Ecosystem != "python" || run.NewTests != 1 || !strings.HasPrefix(run.Before.Scope, "backend") {
+					t.Fatalf("trusted Python maintenance did not succeed: state=%s code=%s run=%+v", status, code, run)
+				}
+			} else if status != "FAILED" || code != "COVERAGE_UNKNOWN" || !strings.Contains(run.Before.Reason, "Python measurement needs the project to be trusted") || run.Before.Python != nil {
+				t.Fatalf("untrusted Python measurement was not blocked before probing: state=%s code=%s run=%+v", status, code, run)
+			} else {
+				var worktree string
+				job.Get("worktreePath", &worktree)
+				if _, err := os.Stat(filepath.Join(worktree, "backend", "backend", "tests", "test_new.py")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("untrusted job started worker: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func hostPythonWithCoverage() string {
+	for _, name := range []string{"python3", "python"} {
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+			if dir == "" {
+				continue
+			}
+			candidate := filepath.Join(dir, name)
+			if runtime.GOOS == "windows" && strings.Contains(strings.ToLower(candidate), `\windowsapps\`) {
+				continue
+			}
+			if info, err := os.Stat(candidate); err != nil || info.IsDir() {
+				continue
+			}
+			if exec.Command(candidate, "-c", "import pytest,coverage").Run() == nil {
+				return candidate
+			}
+		}
+	}
+	return ""
 }
 
 func TestHostPassesOpenCodeReadOnlyPolicyAndCapturesFinalReport(t *testing.T) {
