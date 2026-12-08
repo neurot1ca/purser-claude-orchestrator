@@ -2044,10 +2044,6 @@ func removeCoderRoutes(text string) string {
 	}
 	return strings.Join(kept, "")
 }
-func tomlArrayEnd(lines []string, start, limit int) (int, bool) {
-	return tomlValueEnd(lines, start, limit)
-}
-
 func tomlValueEnd(lines []string, start, limit int) (int, bool) {
 	depth := 0
 	var quote rune

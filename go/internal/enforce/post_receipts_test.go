@@ -262,7 +262,9 @@ func TestPostDispatchReceiptDoesNotMarkLifecycleDelivered(t *testing.T) {
 	statePath := postReceiptStatePath(root, repo)
 	state := readPostReceiptState(statePath, "receipt-session")
 	state["version_pending"] = map[string]any{"version": "1", "delivered": false}
-	writePostReceiptState(statePath, state)
+	if err := writePostReceiptState(statePath, state); err != nil {
+		t.Fatal(err)
+	}
 	pending := map[string]any{"label": "task", "model": "gpt-6-sol", "effort": "medium", "route": "normal"}
 	response := appendPostDispatchReceipt(map[string]any{}, root, event, pending, repo)
 	if response["hookSpecificOutput"] == nil || mapValue(readPostReceiptState(statePath, "receipt-session")["version_pending"])["delivered"] != false {

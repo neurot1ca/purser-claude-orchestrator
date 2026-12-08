@@ -50,13 +50,6 @@ func observationProjectionSettings(configData []byte, envVault, explicitVault *s
 	return obsidian.ProjectionSettings(configData, envVault, explicitVault)
 }
 
-func observationAbsoluteVault(value string) string {
-	if strings.TrimSpace(value) == "" || !filepath.IsAbs(value) {
-		return ""
-	}
-	return filepath.Clean(value)
-}
-
 // observationResolvedPath follows existing symlinks while allowing missing
 // suffixes, matching pathlib.Path.resolve()'s default strict=False behavior.
 func observationResolvedPath(path string) (string, error) {
@@ -179,7 +172,6 @@ func renderObservationRunNote(aggregate map[string]any, vaultRoot string) (strin
 		return "", "", fmt.Errorf("%w: %v", errObservationSchema, err)
 	}
 	zone, _ := observationResolveDisplayZone()
-	year, month := "0000", "00"
 	anchor := p.started
 	if anchor == nil {
 		anchor = p.ended
@@ -188,7 +180,7 @@ func renderObservationRunNote(aggregate map[string]any, vaultRoot string) (strin
 		return "", "", errObservationRunNoteUndated
 	}
 	local := anchor.In(zone)
-	year, month = fmt.Sprintf("%04d", local.Year()), fmt.Sprintf("%02d", local.Month())
+	year, month := fmt.Sprintf("%04d", local.Year()), fmt.Sprintf("%02d", local.Month())
 	path, ok := observationSafeRunPath(vaultRoot, year, month, p.taskID)
 	if !ok {
 		return "", "", errors.New("run note path escaped the Runs tree")
@@ -2111,10 +2103,6 @@ func updateObservationTask(root, taskID, projectKey string) error {
 	}
 	projectObservationTask(root, taskID, projectKey, configPath, envVaultPtr)
 	return nil
-}
-
-func observationConfigPath() string {
-	return obsidian.ConfigPath()
 }
 
 func updateObservationTaskBestEffort(root, taskID, projectKey string) {

@@ -1396,7 +1396,7 @@ func emitCompactionOutcome(session string, outcome map[string]any) {
 		writeErr = io.ErrShortWrite
 	}
 	if writeErr == nil {
-		writeErr = file.Sync()
+		_ = file.Sync()
 	}
 	_ = file.Close()
 }

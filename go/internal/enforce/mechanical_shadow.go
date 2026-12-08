@@ -176,38 +176,6 @@ func mechanicalReportsAgree(candidate, accepted string) bool {
 	return true
 }
 
-func mechanicalShadowTokens(stdout string) map[string]any {
-	totals := map[string]any{}
-	keys := map[string][2]string{"input_tokens": {"input", "input_tokens"}, "output_tokens": {"output", "output_tokens"}, "total_tokens": {"total", "total_tokens"}}
-	for _, line := range strings.Split(stdout, "\n") {
-		var event struct {
-			Type string `json:"type"`
-			Part struct {
-				Tokens map[string]json.RawMessage `json:"tokens"`
-			} `json:"part"`
-		}
-		if json.Unmarshal([]byte(line), &event) != nil || event.Type != "step_finish" {
-			continue
-		}
-		for target, sources := range keys {
-			for _, source := range sources {
-				raw, ok := event.Part.Tokens[source]
-				if !ok {
-					continue
-				}
-				var value int
-				if json.Unmarshal(raw, &value) != nil || value < 0 {
-					break
-				}
-				previous, _ := totals[target].(int)
-				totals[target] = previous + value
-				break
-			}
-		}
-	}
-	return totals
-}
-
 func recoverStaleMechanicalShadow(shadows string, now time.Time) (bool, error) {
 	lock := filepath.Join(shadows, "running.lock")
 	info, err := os.Stat(lock)

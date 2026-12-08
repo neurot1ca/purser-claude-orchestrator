@@ -349,14 +349,16 @@ func reviewMaterials(ctx context.Context, materials map[string]any, config map[s
 	if err != nil {
 		return bridgeOutcome(Unavailable("REVIEWER_WORKDIR_UNAVAILABLE", "The isolated Reviewer working directory failed ("+errorType(err)+").", config, provider))
 	}
-	defer os.RemoveAll(working)
 	if provider == "opencode" {
+		defer func(path string) { _ = os.RemoveAll(path) }(working)
 		working, err = os.MkdirTemp(filepath.Dir(working), "reviewer1-opencode-")
 		if err != nil {
 			return bridgeOutcome(Unavailable("REVIEWER_WORKDIR_UNAVAILABLE", "The isolated Reviewer working directory failed ("+errorType(err)+").", config, provider))
 		}
+		defer func(path string) { _ = os.RemoveAll(path) }(working)
+	} else {
+		defer func(path string) { _ = os.RemoveAll(path) }(working)
 	}
-	defer os.RemoveAll(working)
 	if err := RefuseWorkingDirectory(working, root); err != nil {
 		return bridgeOutcome(Unavailable(ResponseInvalid, "Reviewer response or configuration was invalid (ValueError): "+err.Error(), config, provider))
 	}
@@ -368,7 +370,7 @@ func reviewMaterials(ctx context.Context, materials map[string]any, config map[s
 	if err != nil {
 		return bridgeOutcome(Unavailable(ResponseInvalid, "Reviewer response or configuration was invalid ("+errorType(err)+"): "+err.Error(), config, provider))
 	}
-	defer os.Remove(packetPath)
+	defer func() { _ = os.Remove(packetPath) }()
 	if provider == "cursor" {
 		configName, configData := adapter.ConfinementConfig(nil)
 		configPath := filepath.Join(working, configName)

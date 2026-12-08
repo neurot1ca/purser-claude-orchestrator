@@ -333,7 +333,7 @@ func tryThreeWayJobPatch(root, destination string, paths []string, patch []byte,
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(scratch)
+	defer func() { _ = os.RemoveAll(scratch) }()
 	tree := filepath.Join(scratch, "tree")
 	if err = os.Mkdir(tree, 0700); err != nil {
 		return nil, err

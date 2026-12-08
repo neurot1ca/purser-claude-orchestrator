@@ -79,7 +79,7 @@ func DispatchWorktreeRetirement(stateRoot, jobID string) error {
 		return nil
 	}
 	claimed := false
-	owned, err = retention.UpdateWorktreeOwnership(root, worktree, func(record *retention.WorktreeOwnership) {
+	_, err = retention.UpdateWorktreeOwnership(root, worktree, func(record *retention.WorktreeOwnership) {
 		if !record.Claimed {
 			record.Claimed = true
 			claimed = true

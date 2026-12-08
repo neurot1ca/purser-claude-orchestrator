@@ -85,7 +85,7 @@ func RunReadiness(ctx context.Context, pluginRoot string, request ReadinessReque
 	if err != nil {
 		return unknownReadiness(), err
 	}
-	defer os.RemoveAll(working)
+	defer func() { _ = os.RemoveAll(working) }()
 	repository, err := filepath.Abs(request.RepoRoot)
 	if err != nil {
 		return unknownReadiness(), err
@@ -97,7 +97,7 @@ func RunReadiness(ctx context.Context, pluginRoot string, request ReadinessReque
 	if err != nil {
 		return unknownReadiness(), err
 	}
-	defer os.Remove(packetPath)
+	defer func() { _ = os.Remove(packetPath) }()
 	adapter, err := ReviewerAdapter("agy")
 	if err != nil {
 		return unknownReadiness(), err

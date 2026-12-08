@@ -14,10 +14,8 @@ func SelectAdvisor(config map[string]any) (string, string, error) {
 	if _, present := config["advisor"]; present && !exists {
 		return "", "", errors.New("advisor configuration must be a table")
 	}
-	agent := "codex"
 	if value, ok := role["agent"]; ok {
-		var valid bool
-		agent, valid = value.(string)
+		agent, valid := value.(string)
 		if !valid || agent != "codex" {
 			return "", "", errors.New("advisor agent must be codex")
 		}

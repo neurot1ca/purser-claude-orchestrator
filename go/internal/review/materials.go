@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -174,10 +173,6 @@ func reviewCoverage(delta map[string]any, reviewed []string) ([]string, reviewCo
 	return changed, reviewCoverageResult{outside: outside}
 }
 
-func outOfScopeDiff(repo string, delta map[string]any, changed, reviewed []string) (string, error) {
-	return outOfScopeDiffContext(context.Background(), repo, delta, changed, reviewed)
-}
-
 func outOfScopeDiffContext(ctx context.Context, repo string, delta map[string]any, changed, reviewed []string) (string, error) {
 	_, coverage := reviewCoverage(map[string]any{"changed_paths": changed}, reviewed)
 	if coverage.unknown || len(coverage.outside) == 0 {
@@ -192,10 +187,6 @@ func outOfScopeDiffContext(ctx context.Context, repo string, delta map[string]an
 		return "", err
 	}
 	return markOutOfScopeDiff(diff), nil
-}
-
-func completePathDiff(repo, baseline string, paths []string) (string, error) {
-	return completePathDiffContext(context.Background(), repo, baseline, paths)
 }
 
 func completePathDiffContext(ctx context.Context, repo, baseline string, paths []string) (string, error) {
@@ -578,12 +569,6 @@ func safeDeltaPaths(delta map[string]any) ([]string, error) {
 	return paths, nil
 }
 
-func runGit(repo string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return runGitContext(ctx, repo, args...)
-}
-
 const gitOutputLimit = 8 << 20
 
 func runGitContext(ctx context.Context, repo string, args ...string) (string, error) {
@@ -658,12 +643,6 @@ func runGitPathspecs(ctx context.Context, repo string, args, paths []string) (st
 		paths = paths[end:]
 	}
 	return output.String(), nil
-}
-
-func newFileDiff(repo, path string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return newFileDiffContext(ctx, repo, path)
 }
 
 func newFileDiffContext(ctx context.Context, repo, path string) (string, error) {
