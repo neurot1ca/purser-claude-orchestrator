@@ -3,6 +3,12 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.268 — 2026-12-08
+
+- **Fixed:** When a `/purser:consult` answer is ready, an idle session wakes up and shows it without waiting for your next message.
+- **Fixed:** Background maintenance skips the test-gaps report while the checkout has uncommitted changes, so a due cleanup report runs instead of the whole attempt failing.
+- **Changed:** Removed unused internal helpers and made ignored cleanup errors explicit.
+
 ## 0.1.267 — 2026-12-06
 
 - **Fixed:** When a local Second Brain is installed, the memory lookup for Codex worker briefs searches by the task text without the ORCH routing line and drops weak matches.
