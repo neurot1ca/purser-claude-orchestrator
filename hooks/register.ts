@@ -7,6 +7,7 @@ import { registerUsage } from './mod/usage.js'
 import { register as registerEnforcement } from './mod/enforcement.js'
 import { registerClaudeWork } from './mod/claude-work.js'
 import { registerAutoCompact } from './mod/autocompact.js'
+import { scheduleConsultWake } from './mod/consultwake.js'
 import { registerLanguage } from './mod/language.js'
 import { cancelClaudeWake, registerClaudeWake, registerQuotaWake } from './mod/quotawake.js'
 
@@ -135,6 +136,7 @@ export function register(on: On) {
   }).catch(($, e, next) => next(e))
   on('classic.SessionStart', async ($, e, next) => {
     const prior = await next(e)
+    if (!('agent_id' in e && e.agent_id) && e.source !== 'compact') scheduleConsultWake($)
     return lifecycle($, e, () => prior, 'SessionStart').catch(() => prior)
   }).catch(($, e, next) => next(e))
   on('classic.PreCompact', async ($, e, next) => {

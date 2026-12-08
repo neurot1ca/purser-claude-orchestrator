@@ -16,6 +16,10 @@ import (
 
 func main() {
 	jobs.QuotaRecoveryLauncher = launchHostDir
+	if len(os.Args) > 1 && os.Args[1] == "consult-wake" {
+		consultWakeMain(os.Args[2:])
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "claude-work" {
 		os.Exit(claudeWorkMain())
 	}

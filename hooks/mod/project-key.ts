@@ -10,7 +10,7 @@ export type ProjectKeyHost = {
 const keys = new Map<string, Promise<string | undefined>>()
 const binaryPaths = new Map<string, Promise<string>>()
 
-async function helper($: ProjectKeyHost): Promise<string> {
+export async function hookBinary($: ProjectKeyHost): Promise<string> {
   const [os, ostype, arch, hosttype] = await Promise.all([
     $.env.get('OS'), $.env.get('OSTYPE'), $.env.get('PROCESSOR_ARCHITECTURE'), $.env.get('HOSTTYPE'),
   ])
@@ -49,7 +49,7 @@ export async function projectKeyForCwd($: ProjectKeyHost, cwd: string): Promise<
       }
       const repository = root.stdout.trim()
       if (!repository) throw new Error('project root unavailable')
-      const result = await $.process.run([await helper($), 'project-key', repository], { cwd, timeoutMs: 1000 })
+      const result = await $.process.run([await hookBinary($), 'project-key', repository], { cwd, timeoutMs: 1000 })
       const projectKey = result.stdout.trim()
       if (result.exitCode !== 0 || !/^[0-9a-f]{16}$/.test(projectKey)) throw new Error('project key unavailable')
       return projectKey

@@ -255,12 +255,16 @@ func genuineTranscriptUser(record map[string]any) bool {
 			return false
 		}
 	}
+	text := trimPythonWhitespaceLeft(transcriptMessageText(record))
+	return text != "" && !isConsultWakePrompt(text) && !strings.HasPrefix(text, "<task-notification>") && !strings.HasPrefix(text, "[SYSTEM NOTIFICATION - NOT USER INPUT]")
+}
+
+func transcriptMessageText(record map[string]any) string {
 	message, _ := record["message"].(map[string]any)
 	if message == nil {
 		message = record
 	}
-	text := strings.TrimLeftFunc(transcriptText(message["content"]), isPythonWhitespace)
-	return text != "" && !strings.HasPrefix(text, "<task-notification>") && !strings.HasPrefix(text, "[SYSTEM NOTIFICATION - NOT USER INPUT]")
+	return transcriptText(message["content"])
 }
 
 func transcriptTimestamp(record map[string]any) (time.Time, bool) {

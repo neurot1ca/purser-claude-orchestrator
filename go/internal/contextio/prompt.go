@@ -28,6 +28,14 @@ const freshSessionNudgeTokens = 150000
 const freshSessionNudgeText = "Purser: long session. If the start_session tool is available, do code changes, bug investigations and multi-file work in a fresh session opened with it; answer short questions and single edits here. If `start_session` is unavailable or refuses to start, continue here through `purser:dispatcher`; never ask the user to start it, and continue accepted plan milestones without asking unless a real product or text decision is needed. When that session ends, check its result: if its work is committed or complete, nothing awaits the user and no related job or validation is pending, archive it with archive_session; otherwise leave it and tell the user. Pass model and effort by work class: runbook, release, CI rerun, measurement and known-cause fix sessions use model claude-sonnet-5-5 with effort medium; unknown-cause bug investigation and design sessions use model claude-opus-5-5 with effort medium; when the class is unclear, omit both so the session inherits this one."
 
 func UserPromptSubmit(event map[string]any, processStart time.Time) []byte {
+	if isConsultWakePrompt(str(event["prompt"])) {
+		notice := ""
+		if repository := projectRoot(event); repository != "" {
+			notice = consultNoticeContext(stateRoot(), repositoryProjectKey(repository), str(event["session_id"]), "", true)
+		}
+		additional := "This is Purser's consult wake marker. Show only the consult notices below, then stop. Do not repeat the marker."
+		return []byte(`{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ` + jsonString(joinContext(additional, notice)) + `}}`)
+	}
 	recordPromptTurn(event, processStart)
 	repository := projectRoot(event)
 	consultContext := ""

@@ -1,10 +1,30 @@
 package main
 
 import (
+	"flag"
+	"fmt"
+	"io"
+
 	"purser-hook/internal/contextio"
 	"purser-hook/internal/jobs"
 	"purser-hook/internal/models"
 )
+
+func consultWakeMain(args []string) {
+	flags := flag.NewFlagSet("consult-wake", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	cwd := flags.String("cwd", "", "")
+	session := flags.String("session", "", "")
+	token := flags.String("token", "", "")
+	release := flags.Bool("release", false, "")
+	status := "none"
+	if flags.Parse(args) == nil && flags.NArg() == 0 && (!*release || *token != "") {
+		if repo := contextio.ProjectRoot(map[string]any{"cwd": *cwd}); repo != "" {
+			status = contextio.ConsultWake(stateRoot(), contextio.ProjectKey(repo), *session, *token, *release)
+		}
+	}
+	fmt.Println(status)
+}
 
 func wireConsultStarter() {
 	jobs.SetConsultLauncher(func(id string, generation int64, token string) error {

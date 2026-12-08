@@ -4,6 +4,7 @@ import type { EngineInterface, On } from 'claude-code'
 // refreshes the handoff note as it does for a typed /compact.
 
 import { stateRoot } from './state-root.js'
+import { consultTurnComplete, noteConsultPrompt } from './consultwake.js'
 
 async function runtimeStateRoot($: EngineInterface): Promise<string | undefined> {
   const os = await $.env.get('OS')
@@ -40,6 +41,8 @@ let idleTimer: { cancel: () => void } | undefined
 let idleGeneration = 0
 let idleTimerTokens: number | undefined
 let pendingWake: string | undefined
+
+export function sessionIsIdle(): boolean { return idle && !inFlight }
 
 // Test isolation only; the engine keeps one module instance for the session.
 export function resetAutoCompactForTests() {
@@ -190,10 +193,12 @@ function compactWhenIdle($: EngineInterface, tokens: number, attempt = 0, idleCo
 
 export function registerAutoCompact(on: On) {
   on('prompt.submit', async ($, e, next) => {
+    if ('agentId' in e && e.agentId) return next(e)
     const isWake = e.text === WAKE_MARKER
     const isPluginWake = isWake && (e.origin?.kind === 'plugin' || (e.origin === undefined && (pendingWake !== undefined || idleCompactNeedsPrompt)))
     if (!isPluginWake) {
       idle = false
+      noteConsultPrompt(e.text)
       dropIdleTimer($, 'prompt submitted')
       const submittedAt = await $.clock.now()
       longGapForNextTurn = previousTurnEnd !== undefined && submittedAt - previousTurnEnd > LONG_GAP_MS
@@ -217,6 +222,7 @@ export function registerAutoCompact(on: On) {
     const inferLongCache = longGapForNextTurn
     longGapForNextTurn = false
     idle = true
+    consultTurnComplete($)
     previousTurnEnd = await $.clock.now()
     if (e.isAborted || inFlight) return result
     try {

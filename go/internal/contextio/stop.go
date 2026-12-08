@@ -26,7 +26,6 @@ func SetStopTaskFinalizer(finalize func(root, session, transcriptPath string)) {
 
 // Stop handles context lifecycle notices and the registered enforcement Stop finalizer.
 func Stop(event map[string]any, started time.Time) []byte {
-	stopTurn(event, started)
 	repository := projectRoot(event)
 	session := str(event["session_id"])
 	if event["stop_hook_active"] != true && session != "" && stopTaskFinalizer != nil {
@@ -36,7 +35,20 @@ func Stop(event map[string]any, started time.Time) []byte {
 		}()
 	}
 	if repository == "" || session == "" {
+		stopTurn(event, started)
 		return nil
+	}
+	records := readTranscriptRecords(str(event["transcript_path"]))
+	latestUser := transcriptTurnStart(records)
+	consultWake := false
+	for _, record := range records[latestUser+1:] {
+		if transcriptRecordType(record) == "user" && isConsultWakePrompt(transcriptMessageText(record)) {
+			consultWake = true
+			break
+		}
+	}
+	if !consultWake {
+		stopTurn(event, started)
 	}
 	path := filepath.Join(stateRoot(), "projects", repositoryProjectKey(repository), "telemetry", "compaction_advisor.json")
 	state := readAdvisorState(path, session)
@@ -52,8 +64,6 @@ func Stop(event map[string]any, started time.Time) []byte {
 			state[field] = nil
 		}
 	}
-	records := readTranscriptRecords(str(event["transcript_path"]))
-	latestUser := transcriptTurnStart(records)
 	var turn []string
 	for _, record := range records[latestUser+1:] {
 		if transcriptRecordType(record) == "assistant" {

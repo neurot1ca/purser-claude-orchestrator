@@ -1047,24 +1047,9 @@ func formatRecentTurns(records []map[string]any) string {
 		if message == nil {
 			message = record
 		}
-		kind, hasType := record["type"].(string)
-		if _, exists := record["type"]; !exists {
-			kind, _ = message["role"].(string)
-		} else if !hasType {
-			kind = ""
-		}
-		kind = strings.ToLower(kind)
+		kind := transcriptRecordType(record)
 		text := transcriptText(message["content"])
-		hasToolResult := false
-		if blocks, ok := message["content"].([]any); ok {
-			for _, raw := range blocks {
-				if block, ok := raw.(map[string]any); ok && block["type"] == "tool_result" {
-					hasToolResult = true
-					break
-				}
-			}
-		}
-		if kind == "user" && record["isMeta"] != true && record["isCompactSummary"] != true && !hasToolResult && text != "" && !strings.HasPrefix(trimPythonWhitespaceLeft(text), "<task-notification>") && !strings.HasPrefix(trimPythonWhitespaceLeft(text), "[SYSTEM NOTIFICATION - NOT USER INPUT]") {
+		if kind == "user" && genuineTranscriptUser(record) {
 			users = append(users, text)
 		}
 		if kind == "assistant" && text != "" {
