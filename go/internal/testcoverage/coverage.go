@@ -52,6 +52,7 @@ type Evidence struct {
 	JSONOutput  string            `json:"-"`
 	Python      *PythonConfig     `json:"python,omitempty"`
 	JavaScript  *JavaScriptConfig `json:"javascript,omitempty"`
+	Rust        *RustConfig       `json:"rust,omitempty"`
 }
 
 // PythonConfig preserves the paths and options needed to repeat a Python
@@ -70,6 +71,14 @@ type JavaScriptConfig struct {
 	PackageRoot         string `json:"package_root"`
 	RepositoryRoot      string `json:"repository_root"`
 	OwnCoveragePatterns bool   `json:"own_coverage_patterns"`
+}
+
+// RustConfig records the Cargo package needed for a later targeted run.
+type RustConfig struct {
+	Cargo    string `json:"cargo"`
+	Crate    string `json:"crate"`
+	Manifest string `json:"manifest"`
+	Lock     string `json:"lock"`
 }
 
 func Unknown(ecosystem, scope, flags string) Evidence {
@@ -1030,7 +1039,7 @@ func uniqueSorted(values []string) []string {
 
 // Compatible checks whether two measurements cover the same executable lines.
 func Compatible(before, after Evidence) bool {
-	return before.Status == "measured" && after.Status == "measured" && before.Ecosystem == after.Ecosystem && before.Scope != "" && before.Scope == after.Scope && before.Flags != "" && before.Flags == after.Flags && before.Counts.Executable > 0 && before.Counts.Executable == after.Counts.Executable && before.Counts.Covered >= 0 && before.Counts.Covered <= before.Counts.Executable && after.Counts.Covered >= 0 && after.Counts.Covered <= after.Counts.Executable && (before.Ecosystem != "go" || before.LinesHash != "" && before.LinesHash == after.LinesHash && (before.GoPath == "" || before.GoPath == after.GoPath)) && (before.Ecosystem != "python" || before.LinesHash != "" && before.LinesHash == after.LinesHash)
+	return before.Status == "measured" && after.Status == "measured" && before.Ecosystem == after.Ecosystem && before.Scope != "" && before.Scope == after.Scope && before.Flags != "" && before.Flags == after.Flags && before.Counts.Executable > 0 && before.Counts.Executable == after.Counts.Executable && before.Counts.Covered >= 0 && before.Counts.Covered <= before.Counts.Executable && after.Counts.Covered >= 0 && after.Counts.Covered <= after.Counts.Executable && (before.Ecosystem != "go" || before.LinesHash != "" && before.LinesHash == after.LinesHash && (before.GoPath == "" || before.GoPath == after.GoPath)) && (before.Ecosystem != "python" || before.LinesHash != "" && before.LinesHash == after.LinesHash) && (before.Ecosystem != "rust" || before.LinesHash != "" && before.LinesHash == after.LinesHash)
 }
 
 // summarizeUnmeasured keeps repository size out of durable job records.
