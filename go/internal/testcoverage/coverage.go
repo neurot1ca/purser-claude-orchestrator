@@ -49,8 +49,9 @@ type Evidence struct {
 	NotMeasured []string
 	Raw         string `json:"-"`
 	Duration    time.Duration
-	JSONOutput  string        `json:"-"`
-	Python      *PythonConfig `json:"python,omitempty"`
+	JSONOutput  string            `json:"-"`
+	Python      *PythonConfig     `json:"python,omitempty"`
+	JavaScript  *JavaScriptConfig `json:"javascript,omitempty"`
 }
 
 // PythonConfig preserves the paths and options needed to repeat a Python
@@ -60,6 +61,15 @@ type PythonConfig struct {
 	ProjectRoot string `json:"project_root"`
 	PytestCov   bool   `json:"pytest_cov"`
 	XDist       bool   `json:"xdist"`
+}
+
+// JavaScriptConfig records the package and Jest paths needed for a later targeted run.
+type JavaScriptConfig struct {
+	Node                string `json:"node"`
+	JestEntry           string `json:"jest_entry"`
+	PackageRoot         string `json:"package_root"`
+	RepositoryRoot      string `json:"repository_root"`
+	OwnCoveragePatterns bool   `json:"own_coverage_patterns"`
 }
 
 func Unknown(ecosystem, scope, flags string) Evidence {
@@ -210,6 +220,11 @@ func parseGoCoverLines(data []byte, root string) (Counts, []string, []string, er
 }
 
 func ParseLCOV(data []byte) (Counts, error) {
+	c, _, _, err := parseLCOV(data)
+	return c, err
+}
+
+func parseLCOV(data []byte) (Counts, []string, []string, error) {
 	seen := map[string]int{}
 	file := ""
 	var record map[int]bool
@@ -219,49 +234,49 @@ func ParseLCOV(data []byte) (Counts, error) {
 		switch {
 		case strings.HasPrefix(line, "SF:"):
 			if file != "" {
-				return Counts{}, fmt.Errorf("unterminated LCOV source")
+				return Counts{}, nil, nil, fmt.Errorf("unterminated LCOV source")
 			}
 			file = strings.TrimPrefix(line, "SF:")
 			if file == "" {
-				return Counts{}, fmt.Errorf("empty LCOV source")
+				return Counts{}, nil, nil, fmt.Errorf("empty LCOV source")
 			}
 			record = map[int]bool{}
 			lf, lh = -1, -1
 		case strings.HasPrefix(line, "DA:"):
 			if file == "" {
-				return Counts{}, fmt.Errorf("LCOV line outside source")
+				return Counts{}, nil, nil, fmt.Errorf("LCOV line outside source")
 			}
 			parts := strings.Split(strings.TrimPrefix(line, "DA:"), ",")
 			if len(parts) < 2 {
-				return Counts{}, fmt.Errorf("malformed LCOV line")
+				return Counts{}, nil, nil, fmt.Errorf("malformed LCOV line")
 			}
 			n, e1 := strconv.Atoi(parts[0])
 			count, e2 := strconv.Atoi(parts[1])
 			if e1 != nil || e2 != nil || n < 1 || count < 0 {
-				return Counts{}, fmt.Errorf("invalid LCOV line values")
+				return Counts{}, nil, nil, fmt.Errorf("invalid LCOV line values")
 			}
 			key := filepath.ToSlash(filepath.Clean(file)) + ":" + strconv.Itoa(n)
 			if old, ok := seen[key]; ok && old != count {
-				return Counts{}, fmt.Errorf("conflicting LCOV duplicate")
+				return Counts{}, nil, nil, fmt.Errorf("conflicting LCOV duplicate")
 			}
 			seen[key] = count
 			record[n] = count > 0
 		case strings.HasPrefix(line, "LF:") || strings.HasPrefix(line, "LH:"):
 			n, err := strconv.Atoi(line[3:])
 			if file == "" || err != nil || n < 0 {
-				return Counts{}, fmt.Errorf("invalid LCOV totals")
+				return Counts{}, nil, nil, fmt.Errorf("invalid LCOV totals")
 			}
 			declared := &lf
 			if strings.HasPrefix(line, "LH:") {
 				declared = &lh
 			}
 			if *declared != -1 {
-				return Counts{}, fmt.Errorf("duplicate LCOV total")
+				return Counts{}, nil, nil, fmt.Errorf("duplicate LCOV total")
 			}
 			*declared = n
 		case line == "end_of_record":
 			if file == "" {
-				return Counts{}, fmt.Errorf("LCOV record without source")
+				return Counts{}, nil, nil, fmt.Errorf("LCOV record without source")
 			}
 			hits := 0
 			for _, covered := range record {
@@ -270,26 +285,35 @@ func ParseLCOV(data []byte) (Counts, error) {
 				}
 			}
 			if lf != len(record) || lh != hits {
-				return Counts{}, fmt.Errorf("incomplete LCOV record: DA disagrees with LF/LH")
+				return Counts{}, nil, nil, fmt.Errorf("incomplete LCOV record: DA disagrees with LF/LH")
 			}
 			file = ""
 		case line == "" || strings.HasPrefix(line, "BRDA:") || strings.HasPrefix(line, "BRF:") || strings.HasPrefix(line, "BRH:") || strings.HasPrefix(line, "FN:") || strings.HasPrefix(line, "FNDA:") || strings.HasPrefix(line, "FNF:") || strings.HasPrefix(line, "FNH:") || strings.HasPrefix(line, "TN:"):
 			// Other valid LCOV records do not contribute executable-line counts.
 		default:
-			return Counts{}, fmt.Errorf("malformed LCOV record")
+			return Counts{}, nil, nil, fmt.Errorf("malformed LCOV record")
 		}
 	}
 	if file != "" || len(seen) == 0 {
-		return Counts{}, fmt.Errorf("incomplete LCOV evidence")
+		return Counts{}, nil, nil, fmt.Errorf("incomplete LCOV evidence")
 	}
 	var c Counts
+	var executable, covered []string
 	for _, n := range seen {
 		c.Executable++
 		if n > 0 {
 			c.Covered++
 		}
 	}
-	return c, nil
+	for key, n := range seen {
+		executable = append(executable, key)
+		if n > 0 {
+			covered = append(covered, key)
+		}
+	}
+	sort.Strings(executable)
+	sort.Strings(covered)
+	return c, executable, covered, nil
 }
 
 func parsePythonJSON(data []byte, root string, expected []string) (Counts, []string, []string, error) {

@@ -63,6 +63,56 @@ func TestLCOVAcceptsBranchTotals(t *testing.T) {
 	}
 }
 
+func TestAttributedJavaScriptGainUsesRepeatedLCOVLines(t *testing.T) {
+	before := []byte("SF:pkg/a.js\nDA:1,1\nLF:1\nLH:1\nend_of_record\n")
+	first := []byte("SF:pkg/a.js\nDA:1,1\nDA:2,1\nLF:2\nLH:2\nend_of_record\n")
+	second := []byte("SF:pkg/a.js\nDA:1,1\nDA:2,1\nLF:2\nLH:2\nend_of_record\n")
+	got, err := AttributedJavaScriptGain(before, first, second)
+	if err != nil || got != 1 {
+		t.Fatalf("gain=%d err=%v", got, err)
+	}
+}
+
+func TestDiscoverJavaScriptPackagesUsesTrackedFilesAndNearestPackage(t *testing.T) {
+	root := jsScratch(t)
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "nested", "src"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFixture(t, root, map[string]string{
+		"package.json": `{"scripts":{"test":"jest"}}`, "src/a.js": "export const a=1\n", "src/a.test.js": "test('a',()=>expect(1).toBe(1))\n",
+		"nested/package.json": `{}`, "nested/src/b.js": "export const b=1\n", "nested/src/b.test.ts": "test('b',()=>expect(1).toBe(1))\n",
+	})
+	for name, body := range map[string]string{
+		"src/appconfig.js": "value()", "src/tool.config.js": "value()", "src/.babelrc.js": "value()", "src/types.d.ts": "type X=number", "src/types.d.mts": "type X=number", "src/types.d.cts": "type X=number",
+		"__mocks__/mock.js": "value()", "docs/sample.js": "value()", "tests/helper.js": "value()", "examples/example.ts": "value()", "test/helper.js": "value()",
+		"__tests__/plain.mts": "test('a',()=>{})", "no-tests/package.json": "{}", "no-tests/app.js": "value()", "python/test_app.py": "assert True",
+	} {
+		writePythonFile(t, root, name, body)
+	}
+	if out, err := exec.Command("git", "init", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if out, err := exec.Command("git", "-C", root, "add", ".").CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v %s", err, out)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "ignored"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ignored", "not-a-test.js"), []byte("test('x',()=>{})\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := discoverJSPackages(context.Background(), root)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("packages=%+v err=%v", got, err)
+	}
+	if got[0].root != "." || got[1].root != "nested" || len(got[0].production) != 2 || len(got[1].production) != 1 || len(got[0].tests) != 2 {
+		t.Fatalf("discovery=%+v", got)
+	}
+}
+
 func TestMalformedOrIncompleteCoverageIsRejected(t *testing.T) {
 	for _, parse := range []func() error{
 		func() error { _, err := ParseGoCover([]byte("mode: set\npkg/a.go:bad\n"), "."); return err },
