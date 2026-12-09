@@ -291,7 +291,7 @@ func Stop(event map[string]any, started time.Time) []byte {
 	}
 	if pending, ok := state["version_pending"].(map[string]any); ok && str(pending["version"]) != "" && pending["blocked"] != true {
 		pending["blocked"] = true
-		add("version", "Include one visible line containing both `⚓` and `"+str(pending["version"])+"` to announce the Purser update.")
+		add("version", "Include one visible line in the user's language containing both `⚓` and `"+str(pending["version"])+"` to announce the Purser update.")
 	}
 	if pending, ok := state["leader_pending"].(map[string]any); ok && str(pending["model"]) != "" && pending["blocked"] != true {
 		pending["blocked"] = true

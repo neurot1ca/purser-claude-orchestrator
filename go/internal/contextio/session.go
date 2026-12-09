@@ -1762,7 +1762,7 @@ func lifecycleGuidance(state map[string]any) string {
 	}
 	if pending, ok := state["version_pending"].(map[string]any); ok && pending["delivered"] != true && pending["blocked"] != true {
 		if version, valid := pending["version"].(string); valid && version != "" {
-			parts = append(parts, "Include one visible line containing both `⚓` and `"+version+"` to announce the Purser update.")
+			parts = append(parts, "Include one visible line in the user's language containing both `⚓` and `"+version+"` to announce the Purser update.")
 		}
 	}
 	if pending, ok := state["leader_pending"].(map[string]any); ok && pending["delivered"] != true && pending["blocked"] != true {
