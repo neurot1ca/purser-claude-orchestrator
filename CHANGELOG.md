@@ -3,6 +3,13 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.269 — 2026-12-09
+
+- **Added:** Background test maintenance now covers trusted Python (pytest), JavaScript/TypeScript (Jest) and Rust (cargo-llvm-cov with nextest) projects after Go, and handles repositories with several Go modules or mixed languages.
+- **Changed:** A maintenance test proposal is accepted only when the new tests run on their own twice and cover lines the baseline did not.
+- **Fixed:** The job board refreshes when a result is delivered, and an already shown consult notice is not repeated.
+- **Changed:** Delegation guidance is consistent across entry points, and an unused tool schema copy is removed.
+
 ## 0.1.268 — 2026-12-08
 
 - **Fixed:** When a `/purser:consult` answer is ready, an idle session wakes up and shows it without waiting for your next message.
