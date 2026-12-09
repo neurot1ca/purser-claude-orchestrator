@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"purser-hook/internal/proc"
+	"purser-hook/internal/testcoverage"
 )
 
 func TestMaintenanceTestDeltaGuards(t *testing.T) {
@@ -154,6 +155,40 @@ func TestPythonMaintenanceDeltaGuards(t *testing.T) {
 	write("backend/tests/test_existing.py", "def test_existing():\n    assert False\n")
 	if err := check("backend/tests/test_existing.py"); err == nil {
 		t.Fatal("existing test edit accepted")
+	}
+}
+
+func TestJavaScriptMaintenanceDeltaRejectsManifestAndSnapshot(t *testing.T) {
+	root := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := proc.Hide(exec.Command("git", append([]string{"-C", root}, args...)...)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "-q")
+	run("config", "user.name", "fixture")
+	run("config", "user.email", "fixture@example.invalid")
+	for path, body := range map[string]string{"pkg/package.json": "{}", "pkg/app.js": "exports.value=1;", "pkg/app.test.js": "test('old',()=>expect(1).toBe(1));"} {
+		write(t, filepath.Join(root, path), body)
+	}
+	run("add", "-A")
+	run("commit", "-qm", "baseline")
+	baseline := run("rev-parse", "HEAD")
+	id := MaintenanceTestIdentity{JobID: "job", RecordedID: "job", RecordedBy: "host", Module: "pkg", Ecosystem: "javascript", JavaScript: &testcoverage.JavaScriptConfig{PackageRoot: "pkg"}}
+	check := func(path string) error {
+		t.Helper()
+		return ValidateMaintenanceTestDelta(root, map[string]any{"status": "OK", "baseline_head": baseline, "changed_paths": []string{path}}, id)
+	}
+	write(t, filepath.Join(root, "pkg", "package.json"), `{"scripts":{"test":"changed"}}`)
+	if err := check("pkg/package.json"); err == nil {
+		t.Fatal("package.json delta accepted")
+	}
+	write(t, filepath.Join(root, "pkg", "view.test.js.snap"), "snapshot")
+	if err := check("pkg/view.test.js.snap"); err == nil {
+		t.Fatal("snapshot delta accepted")
 	}
 }
 

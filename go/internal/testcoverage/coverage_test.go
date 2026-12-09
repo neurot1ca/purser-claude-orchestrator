@@ -12,6 +12,53 @@ import (
 	"unicode/utf8"
 )
 
+func TestMeasureProjectRequiresEveryPresentEcosystemToReachTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, goStatus, pythonStatus, jsStatus, want string
+		goPresent                                    bool
+	}{
+		{"Python unknown", "target_reached", "unknown", "target_reached", "unknown", true},
+		{"Go unknown", "unknown", "target_reached", "target_reached", "unknown", true},
+		{"all reached", "target_reached", "target_reached", "target_reached", "target_reached", true},
+		{"Go absent", "unknown", "target_reached", "target_reached", "target_reached", false},
+		{"JavaScript below target", "target_reached", "target_reached", "measured", "measured", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := jsScratch(t)
+			writePythonProject(t, root, map[string]string{
+				"python/pytest.ini": "[pytest]\n", "python/app.py": "value=1\n", "python/test_app.py": "def test_value(): assert True\n",
+				"js/package.json": "{}", "js/app.js": "exports.value=1;", "js/app.test.js": "test('value',()=>{});",
+			})
+			var calls []string
+			measure := func(ecosystem, status string) Evidence {
+				calls = append(calls, ecosystem)
+				return Evidence{Ecosystem: ecosystem, Status: status, Reason: ecosystem + " " + status, NotMeasured: []string{ecosystem + " detail"}}
+			}
+			got := measureProject(context.Background(), root, root, true, time.Minute, 90,
+				func(context.Context, string, time.Duration, float64) (Evidence, bool) {
+					return measure("go", tc.goStatus), tc.goPresent
+				},
+				func(context.Context, string, string, time.Duration, float64) Evidence {
+					return measure("python", tc.pythonStatus)
+				},
+				func(context.Context, string, string, time.Duration, float64) Evidence {
+					return measure("javascript", tc.jsStatus)
+				})
+			if got.Status != tc.want || got.Ecosystem != "javascript" || strings.Join(calls, ",") != "go,python,javascript" {
+				t.Fatalf("selection=%+v calls=%v; want JavaScript %s", got, calls, tc.want)
+			}
+			if tc.want == "unknown" {
+				reasons := strings.Join(got.NotMeasured, "; ")
+				for _, want := range []string{"go " + tc.goStatus, "python " + tc.pythonStatus, "javascript " + tc.jsStatus, "go detail", "python detail", "javascript detail"} {
+					if !strings.Contains(reasons, want) {
+						t.Errorf("NotMeasured=%v omits %q", got.NotMeasured, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestGoCoverDeduplicatesOverlappingBlockSpans(t *testing.T) {
 	data := []byte("mode: set\npkg/a.go:1.1,3.2 2 1\npkg/a.go:2.1,4.2 1 0\n")
 	got, err := ParseGoCover(data, ".")

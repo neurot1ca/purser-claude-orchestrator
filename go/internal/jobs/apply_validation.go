@@ -1708,6 +1708,41 @@ func selectMaintenanceValidation(stateRoot string, record applyValidation) (main
 		}
 		return maintenanceValidation{command: &maintenanceValidationCommand{label: "python", dir: dir, args: append([]string{evidence.Before.Python.Interpreter}, args...), env: env}}, nil
 	}
+	if evidence.Before.Ecosystem == "javascript" {
+		cfg := evidence.Before.JavaScript
+		if strings.TrimSpace(evidence.Before.Scope) == "" || cfg == nil || cfg.PackageRoot != evidence.Before.Scope {
+			return maintenanceValidation{}, errors.New("maintenance JavaScript package is unavailable")
+		}
+		projectRel := filepath.Clean(filepath.FromSlash(cfg.PackageRoot))
+		if filepath.IsAbs(projectRel) || projectRel == ".." || strings.HasPrefix(projectRel, ".."+string(os.PathSeparator)) {
+			return maintenanceValidation{}, errors.New("maintenance JavaScript package is outside the repository")
+		}
+		project, projectErr := filepath.Abs(filepath.Join(repo, projectRel))
+		if projectErr != nil || !validationPathWithin(repo, project) {
+			return maintenanceValidation{}, errors.New("maintenance JavaScript package is outside the repository")
+		}
+		if info, statErr := os.Stat(project); statErr != nil || !info.IsDir() {
+			return maintenanceValidation{}, errors.New("maintenance JavaScript package no longer exists")
+		}
+		if info, statErr := os.Stat(cfg.Node); statErr != nil || info.IsDir() {
+			return maintenanceValidation{}, errors.New("maintenance Node executable no longer exists")
+		}
+		if info, statErr := os.Stat(cfg.JestEntry); statErr != nil || info.IsDir() {
+			return maintenanceValidation{}, errors.New("maintenance Jest entry no longer exists")
+		}
+		for _, name := range record.Paths {
+			path := filepath.Clean(filepath.FromSlash(name))
+			base := strings.ToLower(filepath.Base(path))
+			if filepath.IsAbs(path) || !validationPathWithin(project, filepath.Join(repo, path)) || !maintenanceJavaScriptTestPath(path) || !strings.Contains(base, ".test.") && !strings.Contains(base, ".spec.") {
+				return maintenanceValidation{}, fmt.Errorf("changed path %q is outside the selected JavaScript tests", name)
+			}
+		}
+		node, args, env, err := testcoverage.JavaScriptTestInvocation(repo, evidence.Before, record.Paths)
+		if err != nil {
+			return maintenanceValidation{}, err
+		}
+		return maintenanceValidation{command: &maintenanceValidationCommand{label: "javascript", dir: project, args: append([]string{node}, args...), env: env}}, nil
+	}
 	if strings.TrimSpace(evidence.Before.Scope) == "" {
 		return maintenanceValidation{}, errors.New("maintenance evidence names no Go module")
 	}
@@ -1769,6 +1804,16 @@ func selectMaintenanceValidation(stateRoot string, record applyValidation) (main
 		specs = append(specs, module+"|"+pkg)
 	}
 	return maintenanceValidation{root: repo, modules: []string{module}, packages: specs, goPath: goPath}, nil
+}
+
+func maintenanceJavaScriptTestPath(path string) bool {
+	base := strings.ToLower(filepath.Base(path))
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts":
+		return strings.Contains(base, ".test.") || strings.Contains(base, ".spec.")
+	default:
+		return false
+	}
 }
 
 func validationPathWithin(root, path string) bool {

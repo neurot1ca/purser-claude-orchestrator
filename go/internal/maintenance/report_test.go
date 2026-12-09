@@ -13,6 +13,7 @@ import (
 
 	"purser-hook/internal/contextio"
 	"purser-hook/internal/maintenance/errcheck"
+	"purser-hook/internal/testcoverage"
 )
 
 func TestUncheckedErrorSection(t *testing.T) {
@@ -327,6 +328,14 @@ func TestTestGapCoverageUnknownPersistsLimitations(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(MaintenanceDirectory(state, repo), "reports", "test-gaps", "ready.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("host coverage failure left a ready proposal: %v", err)
+	}
+}
+
+func TestMeasuredScopeLimitationsNamesJavaScriptPackage(t *testing.T) {
+	got := measuredScopeLimitations("Coverage and readiness require trusted host evidence.", testcoverage.Evidence{Ecosystem: "javascript", Scope: "web", NotMeasured: []string{"Go: no modules found"}})
+	want := "JavaScript package web measured. Coverage and readiness require trusted host evidence. Not measured: Go: no modules found."
+	if got != want {
+		t.Fatalf("limitations=%q want %q", got, want)
 	}
 }
 

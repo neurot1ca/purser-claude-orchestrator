@@ -101,6 +101,30 @@ func TestJavaScriptSelectionFallbackAndTarget(t *testing.T) {
 	}
 }
 
+func TestMeasureProjectFallsThroughGoPythonJavaScriptWhenUntrusted(t *testing.T) {
+	repo, wt := jsFixture(t, map[string]string{
+		"go.mod":                 "module [invalid\n",
+		"main.go":                "package main\nfunc value() int { return 1 }\n",
+		"main_test.go":           "package main\nimport \"testing\"\nfunc TestValue(t *testing.T) { if value()!=1 { t.Fatal() } }\n",
+		"backend/pyproject.toml": "[project]\nname='backend'\n",
+		"backend/app.py":         "def value(): return 1\n",
+		"backend/test_app.py":    "def test_value(): assert True\n",
+		"pkg/package.json":       "{}",
+		"pkg/app.js":             "exports.value=1;\n",
+		"pkg/app.test.js":        "test('value',()=>expect(require('./app').value).toBe(1));\n",
+	})
+	got := MeasureProject(context.Background(), wt, repo, false, 30*time.Second, 90)
+	if got.Ecosystem != "javascript" || !strings.Contains(got.Reason, "JavaScript measurement needs the project to be trusted") {
+		t.Fatalf("selection=%+v", got)
+	}
+	joined := strings.Join(got.NotMeasured, "; ")
+	for _, want := range []string{"Go:", "Python measurement needs the project to be trusted", "JavaScript measurement needs the project to be trusted"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("selection reasons %q omit %q", joined, want)
+		}
+	}
+}
+
 func TestJavaScriptMissingJestAndVitestReasons(t *testing.T) {
 	root := jsScratch(t)
 	bin := filepath.Join(root, "bin")
@@ -288,6 +312,10 @@ func TestJavaScriptRealBaselineAndTargetedGain(t *testing.T) {
 	if e != nil || node == "" || !strings.Contains(strings.Join(args, " "), "--ci") {
 		t.Fatalf("invocation=%v err=%v", args, e)
 	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--coverage=false") || strings.Contains(joined, "--rootDir") || !strings.Contains(joined, "--runTestsByPath") {
+		t.Fatalf("post-apply invocation changed Jest project rules: %v", args)
+	}
 	if e := ValidateJavaScriptTests(context.Background(), before, []string{filepath.Join(wt, "pkg/src/added.test.js")}); e != nil {
 		t.Fatal(e)
 	}
@@ -391,6 +419,7 @@ func TestJavaScriptRealValidator(t *testing.T) {
 		{"array constant", `test('a',()=>expect([]).toEqual([]));`, false},
 		{"failing", `test.failing('a',()=>expect(value).toBe(2));`, false},
 		{"skip", `test.skip('a',()=>expect(value).toBe(2));`, false},
+		{"assertion-free", `test('a',()=>{});`, false},
 		{"it each", `function check(x) { assert.equal(x, 2); } it.each([2])('a', v=>check(v));`, true},
 	}
 	for _, tc := range cases {

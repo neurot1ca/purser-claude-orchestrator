@@ -29,6 +29,7 @@ type MaintenanceTestIdentity struct {
 	Module      string
 	Ecosystem   string
 	Interpreter string
+	JavaScript  *testcoverage.JavaScriptConfig
 }
 
 func (i MaintenanceTestIdentity) Valid() bool {
@@ -59,6 +60,9 @@ func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity Ma
 	}
 	if identity.Ecosystem == "python" {
 		return validatePythonMaintenanceDelta(root, baseline, paths, identity)
+	}
+	if identity.Ecosystem == "javascript" {
+		return validateJavaScriptMaintenanceDelta(root, baseline, paths, identity)
 	}
 	seen := map[string]bool{}
 	for _, path := range paths {
@@ -150,6 +154,73 @@ func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity Ma
 		}
 	}
 	return nil
+}
+
+func validateJavaScriptMaintenanceDelta(root, baseline string, paths []string, identity MaintenanceTestIdentity) error {
+	project := strings.Trim(strings.ReplaceAll(identity.Module, `\`, "/"), "/")
+	if project == "." {
+		project = ""
+	}
+	if identity.JavaScript == nil || identity.JavaScript.PackageRoot != identity.Module {
+		return errors.New("recorded JavaScript package is unavailable")
+	}
+	tracked, err := proc.Hide(exec.Command("git", "-C", root, "ls-tree", "-r", "-z", "--name-only", baseline)).Output()
+	if err != nil {
+		return fmt.Errorf("cannot inspect baseline JavaScript package: %w", err)
+	}
+	packages := map[string]bool{}
+	for _, item := range strings.Split(string(tracked), "\x00") {
+		if item != "" && strings.EqualFold(filepath.Base(item), "package.json") {
+			packages[filepath.ToSlash(filepath.Dir(filepath.Clean(item)))] = true
+		}
+	}
+	var absoluteTests []string
+	seen := map[string]bool{}
+	for _, raw := range paths {
+		name := strings.ReplaceAll(raw, `\`, "/")
+		clean := filepath.ToSlash(filepath.Clean(name))
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if clean == "." || strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") || clean != name || seen[key] {
+			return fmt.Errorf("invalid or duplicate maintenance path %q", raw)
+		}
+		seen[key] = true
+		validTest := maintenanceJavaScriptTestPath(clean)
+		if !validTest || !withinMaintenancePath(project, clean) || nearestMaintenancePackage(filepath.ToSlash(filepath.Dir(clean)), packages) != project {
+			return fmt.Errorf("non-test or outside-package maintenance path %q", raw)
+		}
+		listing, err := proc.Hide(exec.Command("git", "-C", root, "ls-tree", "-r", "-z", baseline, "--", clean)).Output()
+		if err != nil || len(listing) != 0 {
+			return fmt.Errorf("maintenance may add only new JavaScript test files: %q", raw)
+		}
+		if err := rejectMaintenanceSymlinkParents(root, clean); err != nil {
+			return err
+		}
+		full := filepath.Join(root, filepath.FromSlash(clean))
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("maintenance JavaScript test is not a regular file: %q", raw)
+		}
+		if err := checkMaintenanceMode(root, baseline, clean); err != nil {
+			return err
+		}
+		absoluteTests = append(absoluteTests, full)
+	}
+	return testcoverage.ValidateJavaScriptTests(context.Background(), testcoverage.Evidence{Ecosystem: "javascript", Scope: identity.Module, JavaScript: identity.JavaScript}, absoluteTests)
+}
+
+func nearestMaintenancePackage(dir string, packages map[string]bool) string {
+	for {
+		if packages[dir] {
+			return dir
+		}
+		if dir == "." || dir == "" {
+			return ""
+		}
+		dir = filepath.ToSlash(filepath.Dir(dir))
+	}
 }
 
 func validatePythonMaintenanceDelta(root, baseline string, paths []string, identity MaintenanceTestIdentity) error {
@@ -632,10 +703,10 @@ func constructorOnly(body *ast.BlockStmt) bool {
 
 // addedMaintenanceTests attributes execution only to declarations in new files.
 func addedMaintenanceTests(root, module, ecosystem string, delta map[string]any) ([]string, error) {
-	if ecosystem == "python" {
+	if ecosystem == "python" || ecosystem == "javascript" {
 		paths, ok := maintenancePaths(delta["changed_paths"])
 		if !ok {
-			return nil, errors.New("added Python test paths unavailable")
+			return nil, fmt.Errorf("added %s test paths unavailable", ecosystem)
 		}
 		return uniqueStrings(paths), nil
 	}

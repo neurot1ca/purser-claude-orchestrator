@@ -440,41 +440,87 @@ func AttributedPythonGain(before, first, second []byte) (int, error) {
 	return n, nil
 }
 
-// MeasureProject selects Go first, then a tracked Python project when trusted.
+// MeasureProject selects Go, Python, then JavaScript projects when trusted.
 func MeasureProject(ctx context.Context, worktree, repository string, trusted bool, timeout time.Duration, target float64) Evidence {
+	return measureProject(ctx, worktree, repository, trusted, timeout, target, measureGoModule, MeasurePythonProject, MeasureJavaScriptPackage)
+}
+
+func measureProject(ctx context.Context, worktree, repository string, trusted bool, timeout time.Duration, target float64,
+	measureGo func(context.Context, string, time.Duration, float64) (Evidence, bool),
+	measurePython, measureJavaScript func(context.Context, string, string, time.Duration, float64) Evidence,
+) Evidence {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	goEvidence, goCandidates := measureGoModule(ctx, worktree, timeout, target)
+	goEvidence, goCandidates := measureGo(ctx, worktree, timeout, target)
 	if goEvidence.Status == "measured" {
 		return goEvidence
 	}
 	projects, err := discoverPythonProjects(ctx, worktree)
-	if err == nil && len(projects) == 0 {
-		return goEvidence
+	pythonEvidence := goEvidence
+	if err != nil || len(projects) > 0 {
+		reasons := append([]string(nil), goEvidence.NotMeasured...)
+		reasons = append(reasons, "Go: "+shortReason(goEvidence.Reason))
+		pythonEvidence = Unknown("python", "", PythonFlags)
+		if err != nil {
+			pythonEvidence.Reason = "Python project discovery failed: " + shortReason(err.Error())
+		} else if !trusted {
+			pythonEvidence.Reason = "Python measurement needs the project to be trusted"
+		} else {
+			remaining := timeout
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining = time.Until(deadline)
+			}
+			pythonEvidence = measurePython(ctx, worktree, repository, remaining, target)
+		}
+		pythonEvidence.NotMeasured = boundedReasons(append(reasons, pythonEvidence.NotMeasured...))
+		if pythonEvidence.Status == "measured" {
+			return pythonEvidence
+		}
 	}
-	reasons := append([]string(nil), goEvidence.NotMeasured...)
-	reasons = append(reasons, "Go: "+shortReason(goEvidence.Reason))
-	result := Unknown("python", "", PythonFlags)
-	if err != nil {
-		result.Reason = "Python project discovery failed: " + shortReason(err.Error())
+	packages, jsErr := discoverJSPackages(ctx, worktree)
+	if jsErr == nil && len(packages) == 0 {
+		if pythonEvidence.Ecosystem == "go" {
+			return pythonEvidence
+		}
+		if pythonEvidence.Status == "target_reached" && (goEvidence.Status == "target_reached" || !goCandidates) {
+			return pythonEvidence
+		}
+		return unknownProjectEvidence(goEvidence, pythonEvidence)
+	}
+	reasons := append([]string(nil), pythonEvidence.NotMeasured...)
+	if pythonEvidence.Ecosystem == "python" {
+		reasons = append(reasons, "Python: "+shortReason(pythonEvidence.Reason))
+	} else {
+		reasons = append(reasons, "Go: "+shortReason(goEvidence.Reason))
+	}
+	jsEvidence := Unknown("javascript", "", JavaScriptFlags)
+	if jsErr != nil {
+		jsEvidence.Reason = "JavaScript project discovery failed: " + shortReason(jsErr.Error())
 	} else if !trusted {
-		result.Reason = "Python measurement needs the project to be trusted"
+		jsEvidence.Reason = "JavaScript measurement needs the project to be trusted"
 	} else {
 		remaining := timeout
 		if deadline, ok := ctx.Deadline(); ok {
 			remaining = time.Until(deadline)
 		}
-		result = MeasurePythonProject(ctx, worktree, repository, remaining, target)
+		jsEvidence = measureJavaScript(ctx, worktree, repository, remaining, target)
 	}
-	result.NotMeasured = boundedReasons(append(reasons, result.NotMeasured...))
-	if result.Status == "measured" {
-		return result
+	jsEvidence.NotMeasured = boundedReasons(append(reasons, jsEvidence.NotMeasured...))
+	if jsEvidence.Status == "measured" {
+		return jsEvidence
 	}
-	if result.Status == "target_reached" && (goEvidence.Status == "target_reached" || !goCandidates) {
-		return result
+	if jsEvidence.Status == "target_reached" && (goEvidence.Status == "target_reached" || !goCandidates) && (pythonEvidence.Ecosystem != "python" || pythonEvidence.Status == "target_reached") {
+		return jsEvidence
 	}
-	result.Status = unknown
-	result.NotMeasured = boundedReasons(append(result.NotMeasured, "Python: "+shortReason(result.Reason)))
+	return unknownProjectEvidence(goEvidence, pythonEvidence, jsEvidence)
+}
+
+func unknownProjectEvidence(evidence ...Evidence) Evidence {
+	last := evidence[len(evidence)-1]
+	reasons := append([]string(nil), last.NotMeasured...)
+	reasons = append(reasons, last.Ecosystem+": "+shortReason(last.Reason))
+	result := Unknown(last.Ecosystem, "", last.Flags)
+	result.NotMeasured = boundedReasons(reasons)
 	result.Reason = "no usable project below target: " + strings.Join(result.NotMeasured, "; ")
 	return result
 }
@@ -486,6 +532,8 @@ func MeasureAfter(ctx context.Context, worktree string, before Evidence, timeout
 		return MeasureGoModuleAt(ctx, filepath.Join(worktree, filepath.FromSlash(before.Scope)), before.Scope, before.GoPath, timeout, before.NotMeasured)
 	case "python":
 		return MeasurePythonProjectAt(ctx, worktree, before, timeout)
+	case "javascript":
+		return MeasureJavaScriptPackageAt(ctx, worktree, before, timeout)
 	default:
 		result := Unknown(before.Ecosystem, before.Scope, before.Flags)
 		result.Reason = "unsupported maintenance measurement ecosystem"
@@ -500,6 +548,8 @@ func MeasureAddedTests(ctx context.Context, worktree string, before Evidence, fi
 		return MeasureGoTests(ctx, filepath.Join(worktree, filepath.FromSlash(before.Scope)), before.GoPath, files, timeout)
 	case "python":
 		return MeasurePythonTests(ctx, worktree, before, files, timeout)
+	case "javascript":
+		return MeasureJavaScriptTests(ctx, worktree, before, files, timeout)
 	default:
 		return nil, nil, errors.New("unsupported maintenance measurement ecosystem")
 	}
@@ -512,6 +562,8 @@ func AttributedGain(evidence Evidence, before, first, second []byte, root string
 		return AttributedGoGain(before, first, second, root)
 	case "python":
 		return AttributedPythonGain(before, first, second)
+	case "javascript":
+		return AttributedJavaScriptGain(before, first, second)
 	default:
 		return 0, errors.New("unsupported maintenance measurement ecosystem")
 	}

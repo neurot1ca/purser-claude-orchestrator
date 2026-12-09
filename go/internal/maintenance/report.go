@@ -386,14 +386,7 @@ func RunAndPersistReport(r Runner, state, repository, reportType string) (string
 		if hostJob, readErr := jobs.Read(filepath.Join(state, "codex_exec_mcp", "jobs", jobID+".json")); readErr == nil {
 			var evidence struct{ Before testcoverage.Evidence }
 			if hostJob.Get("maintenanceTests", &evidence) && evidence.Before.Scope != "" {
-				if evidence.Before.Ecosystem == "python" {
-					limitations = "Python project " + evidence.Before.Scope + " measured. " + limitations
-				} else {
-					limitations = "Go module " + evidence.Before.Scope + " measured. " + limitations
-				}
-				if len(evidence.Before.NotMeasured) != 0 {
-					limitations += " Not measured: " + strings.Join(evidence.Before.NotMeasured, ", ") + "."
-				}
+				limitations = measuredScopeLimitations(limitations, evidence.Before)
 			}
 		}
 	}
@@ -421,6 +414,21 @@ func RunAndPersistReport(r Runner, state, repository, reportType string) (string
 	}
 	enforce.EmitMaintenanceReportObservation(state, root, "MAINTENANCE_REPORT_FINISHED", payload)
 	return path, nil
+}
+
+func measuredScopeLimitations(limitations string, evidence testcoverage.Evidence) string {
+	label := "Go module"
+	switch evidence.Ecosystem {
+	case "python":
+		label = "Python project"
+	case "javascript":
+		label = "JavaScript package"
+	}
+	limitations = label + " " + evidence.Scope + " measured. " + limitations
+	if len(evidence.NotMeasured) != 0 {
+		limitations += " Not measured: " + strings.Join(evidence.NotMeasured, ", ") + "."
+	}
+	return limitations
 }
 
 func uncheckedErrorSection(result errcheck.Result, path string) (string, string) {

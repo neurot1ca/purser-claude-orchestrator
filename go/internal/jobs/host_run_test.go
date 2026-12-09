@@ -33,7 +33,16 @@ func TestHostFakeWorker(t *testing.T) {
 	output := os.Args[len(os.Args)-1]
 	mode := os.Getenv("PURSER_HOST_FAKE_MODE")
 	if mode == "maintenance" {
-		if os.Getenv("PURSER_HOST_MAINTENANCE_PYTHON") == "1" {
+		if os.Getenv("PURSER_HOST_MAINTENANCE_JAVASCRIPT") == "1" {
+			path := filepath.Join("pkg", "src", "added.test.js")
+			code := "const {choose}=require('../app'); test('choose false',()=>expect(choose(false)).toBe(0));\n"
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(code), 0600); err != nil {
+				t.Fatal(err)
+			}
+		} else if os.Getenv("PURSER_HOST_MAINTENANCE_PYTHON") == "1" {
 			path := filepath.Join("backend", "backend", "tests", "test_new.py")
 			code := "from backend.app import choose\ndef test_choose_false():\n    assert choose(False) == 0\n"
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -605,6 +614,93 @@ func TestHostMaintenanceFallsThroughToTrustedPython(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHostMaintenanceFallsThroughToTrustedJavaScript(t *testing.T) {
+	modules := os.Getenv("PURSER_TEST_JEST_MODULES")
+	if modules == "" {
+		t.Skip("real Jest host fixture unavailable: PURSER_TEST_JEST_MODULES is unset")
+	}
+	if info, err := os.Stat(filepath.Join(modules, "jest", "bin", "jest.js")); err != nil || info.IsDir() {
+		t.Fatal("PURSER_TEST_JEST_MODULES does not contain Jest")
+	}
+	base := jobsScratchDir(t, "maintenance-javascript-host-")
+	repo, state := filepath.Join(base, "repo"), filepath.Join(base, "state")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := proc.Hide(exec.Command("git", append([]string{"-c", "core.longpaths=true", "-C", repo}, args...)...)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("config", "core.autocrlf", "false")
+	write(t, filepath.Join(repo, "pkg", "package.json"), "{}\n")
+	write(t, filepath.Join(repo, "pkg", "app.js"), "exports.choose = function(ok) {\n if (ok) {\n  return 1;\n }\n return 0;\n};\n")
+	write(t, filepath.Join(repo, "pkg", "app.test.js"), "const {choose}=require('./app'); test('choose true',()=>expect(choose(true)).toBe(1));\n")
+	write(t, filepath.Join(repo, ".gitignore"), "node_modules/\n")
+	link := filepath.Join(repo, "node_modules")
+	if runtime.GOOS == "windows" {
+		out, err := exec.Command("powershell", "-NoProfile", "-Command", `New-Item -ItemType Junction -Path '`+link+`' -Target '`+filepath.FromSlash(modules)+`' | Out-Null`).CombinedOutput()
+		if err != nil {
+			t.Fatalf("create Jest fixture junction: %v: %s", err, out)
+		}
+	} else if err := os.Symlink(modules, link); err != nil {
+		t.Fatalf("create Jest fixture link: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(link) })
+	git("add", "-A")
+	git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
+	head := git("rev-parse", "HEAD")
+	snapshot, err := ledger.CheckoutSnapshot(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := filepath.Join(base, "userhome")
+	t.Setenv("HOME", user)
+	t.Setenv("USERPROFILE", user)
+	t.Setenv("APPDATA", user)
+	write(t, filepath.Join(user, ".orchestrator", "config.toml"), fmt.Sprintf("schema_version = 1\n[trust]\npaths = [%q]\n", filepath.ToSlash(repo)))
+	t.Setenv("PURSER_HOST_FAKE_WORKER", "1")
+	t.Setenv("PURSER_HOST_FAKE_MODE", "maintenance")
+	t.Setenv("PURSER_HOST_MAINTENANCE_JAVASCRIPT", "1")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	_, _, err = Start(state, map[string]any{"call": "00000000-0000-4000-8000-000000000003", "cwd": repo, "worktree": true, "sandbox": "workspace-write", "jobPhase": "implementation", "prompt": "Write behavior tests toward coverage_target_pct 90", "timeoutSeconds": 600}, StartOptions{Validation: StartValidationOptions{Agent: "codex", FixedAgent: true}, Launch: func(jobID string, generation int64, token string) error {
+		id = jobID
+		markers := filepath.Join(state, "maintenance", "jobs")
+		if err := os.MkdirAll(markers, 0700); err != nil {
+			return err
+		}
+		writeHostTestJSON(t, filepath.Join(markers, id+".json"), MaintenanceTestRun{JobID: id, BaselineHead: head, BaselineSnapshot: snapshot, Target: 90})
+		options := HostOptions{StateRoot: state, HostContained: true, WorkerCommand: func(args LaunchArgs) ([]string, error) {
+			return []string{executable, "-test.run=^TestHostFakeWorker$", "--", args.OutputPath}, nil
+		}}
+		_, err := RunHostGeneration(filepath.Join(state, "codex_exec_mcp", "jobs"), id, generation, token, options)
+		return err
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := Read(filepath.Join(state, "codex_exec_mcp", "jobs", id+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status, code string
+	var run MaintenanceTestRun
+	job.Get("state", &status)
+	job.Get("errorCode", &code)
+	job.Get("maintenanceTests", &run)
+	if status != "SUCCEEDED" || run.Before.Ecosystem != "javascript" || run.Before.Scope != "pkg" || run.NewTests != 1 || run.GainedLines <= 0 {
+		t.Fatalf("trusted JavaScript maintenance did not gain lines: state=%s code=%s run=%+v", status, code, run)
 	}
 }
 

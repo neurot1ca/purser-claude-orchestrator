@@ -175,6 +175,46 @@ func TestMaintenanceApplyValidationSelectsOnlyRecordedPythonTests(t *testing.T) 
 	}
 }
 
+func TestMaintenanceApplyValidationSelectsOnlyRecordedJavaScriptTests(t *testing.T) {
+	root, repo, record := validationFixture(t, nil)
+	write(t, filepath.Join(repo, "pkg", "package.json"), "{}\n")
+	write(t, filepath.Join(repo, "pkg", "existing.test.js"), "test('existing',()=>expect(1).toBe(1));\n")
+	git(t, repo, "add", "--all")
+	git(t, repo, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "javascript baseline")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &testcoverage.JavaScriptConfig{Node: executable, JestEntry: executable, PackageRoot: "pkg", RepositoryRoot: repo}
+	evidence := MaintenanceTestRun{JobID: record.JobID, Before: testcoverage.Evidence{Ecosystem: "javascript", Scope: "pkg", JavaScript: cfg}}
+	jobDir := filepath.Join(root, "codex_exec_mcp", "jobs")
+	if err := os.MkdirAll(jobDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]any{"jobId": record.JobID, "maintenanceTests": evidence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(jobDir, record.JobID+".json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(repo, "pkg", "new.test.js"), "test('new',()=>expect(1).toBe(1));\n")
+	record.Maintenance = true
+	record.Paths = []string{"pkg/new.test.js"}
+	selected, err := selectMaintenanceValidation(root, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := selected.command
+	if command == nil {
+		t.Fatalf("selected JS validation has no command: %+v", selected)
+	}
+	joined := strings.Join(command.args, " ")
+	if command.label != "javascript" || command.dir != filepath.Join(repo, "pkg") || !strings.Contains(joined, "--ci") || !strings.Contains(joined, "--coverage=false") || !strings.Contains(joined, "--runTestsByPath") || strings.Contains(joined, "--rootDir") || strings.Contains(joined, "existing.test.js") || !strings.Contains(joined, "new.test.js") {
+		t.Fatalf("selected JS validation=%+v", selected)
+	}
+}
+
 func TestMaintenancePythonValidationRejectsMissingInterpreterOrProject(t *testing.T) {
 	root, _, record := validationFixture(t, nil)
 	record.Maintenance = true

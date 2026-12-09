@@ -152,7 +152,7 @@ func JavaScriptTestInvocation(worktree string, before Evidence, testFiles []stri
 	if err != nil {
 		return "", nil, nil, err
 	}
-	args := []string{cfg.JestEntry, "--ci", "--runInBand", "--watchman=false", "--coverage=false", "--rootDir=" + filepath.Join(worktree, filepath.FromSlash(p.root)), "--runTestsByPath"}
+	args := []string{cfg.JestEntry, "--ci", "--runInBand", "--watchman=false", "--coverage=false", "--runTestsByPath"}
 	for _, f := range files {
 		args = append(args, filepath.Join(worktree, filepath.FromSlash(f)))
 	}
@@ -736,6 +736,8 @@ func AttributedJavaScriptGain(before, first, second []byte) (int, error) {
 
 // ValidateJavaScriptTests checks outcome assertions with Jest's bundled Babel parser.
 func ValidateJavaScriptTests(ctx context.Context, before Evidence, files []string) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	if before.JavaScript == nil {
 		return errors.New("recorded JavaScript configuration is unavailable")
 	}
