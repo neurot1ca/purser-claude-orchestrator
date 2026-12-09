@@ -449,14 +449,17 @@ func AttributedPythonGain(before, first, second []byte) (int, error) {
 	return n, nil
 }
 
-// MeasureProject selects Go, Python, then JavaScript projects when trusted.
+// MeasureProject selects Go, Python, JavaScript, then Rust projects when trusted.
 func MeasureProject(ctx context.Context, worktree, repository string, trusted bool, timeout time.Duration, target float64) Evidence {
-	return measureProject(ctx, worktree, repository, trusted, timeout, target, measureGoModule, MeasurePythonProject, MeasureJavaScriptPackage)
+	measureRust := func(ctx context.Context, worktree, _ string, timeout time.Duration, target float64) Evidence {
+		return MeasureRustPackage(ctx, worktree, timeout, target)
+	}
+	return measureProject(ctx, worktree, repository, trusted, timeout, target, measureGoModule, MeasurePythonProject, MeasureJavaScriptPackage, measureRust)
 }
 
 func measureProject(ctx context.Context, worktree, repository string, trusted bool, timeout time.Duration, target float64,
 	measureGo func(context.Context, string, time.Duration, float64) (Evidence, bool),
-	measurePython, measureJavaScript func(context.Context, string, string, time.Duration, float64) Evidence,
+	measurePython, measureJavaScript, measureRust func(context.Context, string, string, time.Duration, float64) Evidence,
 ) Evidence {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -487,7 +490,35 @@ func measureProject(ctx context.Context, worktree, repository string, trusted bo
 		}
 	}
 	packages, jsErr := discoverJSPackages(ctx, worktree)
-	if jsErr == nil && len(packages) == 0 {
+	jsPresent := jsErr != nil || len(packages) > 0
+	jsEvidence := pythonEvidence
+	if jsPresent {
+		reasons := append([]string(nil), pythonEvidence.NotMeasured...)
+		if pythonEvidence.Ecosystem == "python" {
+			reasons = append(reasons, "Python: "+shortReason(pythonEvidence.Reason))
+		} else {
+			reasons = append(reasons, "Go: "+shortReason(goEvidence.Reason))
+		}
+		jsEvidence = Unknown("javascript", "", JavaScriptFlags)
+		if jsErr != nil {
+			jsEvidence.Reason = "JavaScript project discovery failed: " + shortReason(jsErr.Error())
+		} else if !trusted {
+			jsEvidence.Reason = "JavaScript measurement needs the project to be trusted"
+		} else {
+			remaining := timeout
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining = time.Until(deadline)
+			}
+			jsEvidence = measureJavaScript(ctx, worktree, repository, remaining, target)
+		}
+		jsEvidence.NotMeasured = boundedReasons(append(reasons, jsEvidence.NotMeasured...))
+		if jsEvidence.Status == "measured" {
+			return jsEvidence
+		}
+	}
+	rustPackages, rustErr := discoverRustPackages(ctx, worktree)
+	rustPresent := rustErr != nil || len(rustPackages) > 0
+	if !jsPresent && !rustPresent {
 		if pythonEvidence.Ecosystem == "go" {
 			return pythonEvidence
 		}
@@ -496,32 +527,46 @@ func measureProject(ctx context.Context, worktree, repository string, trusted bo
 		}
 		return unknownProjectEvidence(goEvidence, pythonEvidence)
 	}
-	reasons := append([]string(nil), pythonEvidence.NotMeasured...)
-	if pythonEvidence.Ecosystem == "python" {
+	if jsPresent && !rustPresent {
+		if jsEvidence.Status == "target_reached" && (goEvidence.Status == "target_reached" || !goCandidates) && (pythonEvidence.Ecosystem != "python" || pythonEvidence.Status == "target_reached") {
+			return jsEvidence
+		}
+		return unknownProjectEvidence(goEvidence, pythonEvidence, jsEvidence)
+	}
+	reasons := append([]string(nil), jsEvidence.NotMeasured...)
+	if jsEvidence.Ecosystem == "javascript" {
+		reasons = append(reasons, "JavaScript: "+shortReason(jsEvidence.Reason))
+	} else if pythonEvidence.Ecosystem == "python" {
 		reasons = append(reasons, "Python: "+shortReason(pythonEvidence.Reason))
 	} else {
 		reasons = append(reasons, "Go: "+shortReason(goEvidence.Reason))
 	}
-	jsEvidence := Unknown("javascript", "", JavaScriptFlags)
-	if jsErr != nil {
-		jsEvidence.Reason = "JavaScript project discovery failed: " + shortReason(jsErr.Error())
+	rustEvidence := Unknown("rust", "", RustFlags)
+	if rustErr != nil {
+		rustEvidence.Reason = "Rust project discovery failed: " + shortReason(rustErr.Error())
 	} else if !trusted {
-		jsEvidence.Reason = "JavaScript measurement needs the project to be trusted"
+		rustEvidence.Reason = "Rust measurement needs the project to be trusted"
 	} else {
 		remaining := timeout
 		if deadline, ok := ctx.Deadline(); ok {
 			remaining = time.Until(deadline)
 		}
-		jsEvidence = measureJavaScript(ctx, worktree, repository, remaining, target)
+		rustEvidence = measureRust(ctx, worktree, repository, remaining, target)
 	}
-	jsEvidence.NotMeasured = boundedReasons(append(reasons, jsEvidence.NotMeasured...))
-	if jsEvidence.Status == "measured" {
-		return jsEvidence
+	rustEvidence.NotMeasured = boundedReasons(append(reasons, rustEvidence.NotMeasured...))
+	if rustEvidence.Status == "measured" {
+		return rustEvidence
 	}
-	if jsEvidence.Status == "target_reached" && (goEvidence.Status == "target_reached" || !goCandidates) && (pythonEvidence.Ecosystem != "python" || pythonEvidence.Status == "target_reached") {
-		return jsEvidence
+	if jsPresent {
+		if rustEvidence.Status == "target_reached" && (goEvidence.Status == "target_reached" || !goCandidates) && (pythonEvidence.Ecosystem != "python" || pythonEvidence.Status == "target_reached") && jsEvidence.Status == "target_reached" {
+			return rustEvidence
+		}
+		return unknownProjectEvidence(goEvidence, pythonEvidence, jsEvidence, rustEvidence)
 	}
-	return unknownProjectEvidence(goEvidence, pythonEvidence, jsEvidence)
+	if rustEvidence.Status == "target_reached" && (goEvidence.Status == "target_reached" || !goCandidates) && (pythonEvidence.Ecosystem != "python" || pythonEvidence.Status == "target_reached") {
+		return rustEvidence
+	}
+	return unknownProjectEvidence(goEvidence, pythonEvidence, rustEvidence)
 }
 
 func unknownProjectEvidence(evidence ...Evidence) Evidence {
@@ -543,6 +588,8 @@ func MeasureAfter(ctx context.Context, worktree string, before Evidence, timeout
 		return MeasurePythonProjectAt(ctx, worktree, before, timeout)
 	case "javascript":
 		return MeasureJavaScriptPackageAt(ctx, worktree, before, timeout)
+	case "rust":
+		return MeasureRustPackageAt(ctx, worktree, before, timeout)
 	default:
 		result := Unknown(before.Ecosystem, before.Scope, before.Flags)
 		result.Reason = "unsupported maintenance measurement ecosystem"
@@ -559,6 +606,8 @@ func MeasureAddedTests(ctx context.Context, worktree string, before Evidence, fi
 		return MeasurePythonTests(ctx, worktree, before, files, timeout)
 	case "javascript":
 		return MeasureJavaScriptTests(ctx, worktree, before, files, timeout)
+	case "rust":
+		return MeasureRustTests(ctx, worktree, before, files, timeout)
 	default:
 		return nil, nil, errors.New("unsupported maintenance measurement ecosystem")
 	}
@@ -573,6 +622,8 @@ func AttributedGain(evidence Evidence, before, first, second []byte, root string
 		return AttributedPythonGain(before, first, second)
 	case "javascript":
 		return AttributedJavaScriptGain(before, first, second)
+	case "rust":
+		return AttributedRustGain(before, first, second)
 	default:
 		return 0, errors.New("unsupported maintenance measurement ecosystem")
 	}
@@ -686,6 +737,7 @@ func measureGoModule(ctx context.Context, root string, timeout time.Duration, ta
 		return first < second
 	})
 	if len(modules) == 0 {
+		result.NotMeasured = nil
 		result.Reason = "no Go modules found"
 		return result, len(goSources) != 0
 	}

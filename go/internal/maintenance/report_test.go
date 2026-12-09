@@ -339,6 +339,14 @@ func TestMeasuredScopeLimitationsNamesJavaScriptPackage(t *testing.T) {
 	}
 }
 
+func TestMeasuredScopeLimitationsNamesRustPackage(t *testing.T) {
+	got := measuredScopeLimitations("Coverage and readiness require trusted host evidence.", testcoverage.Evidence{Ecosystem: "rust", Scope: "crates/core"})
+	want := "Rust package crates/core measured. Coverage and readiness require trusted host evidence."
+	if got != want {
+		t.Fatalf("limitations=%q want %q", got, want)
+	}
+}
+
 func writeCoverageSuite(t *testing.T, root string) {
 	t.Helper()
 	for name, content := range map[string]string{

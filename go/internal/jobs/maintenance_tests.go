@@ -30,6 +30,7 @@ type MaintenanceTestIdentity struct {
 	Ecosystem   string
 	Interpreter string
 	JavaScript  *testcoverage.JavaScriptConfig
+	Rust        *testcoverage.RustConfig
 }
 
 func (i MaintenanceTestIdentity) Valid() bool {
@@ -39,7 +40,7 @@ func (i MaintenanceTestIdentity) Valid() bool {
 // ValidateMaintenanceTestDelta rejects any delta that is not a safe, nonempty
 // set of test-only regular files. Delta paths are canonical repository paths.
 func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity MaintenanceTestIdentity) error {
-	if !identity.Valid() || identity.Module == "" {
+	if !identity.Valid() || (identity.Module == "" && identity.Ecosystem != "rust") {
 		return fmt.Errorf("maintenance job identity is not host-recorded")
 	}
 	if delta == nil || delta["status"] != "OK" {
@@ -63,6 +64,9 @@ func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity Ma
 	}
 	if identity.Ecosystem == "javascript" {
 		return validateJavaScriptMaintenanceDelta(root, baseline, paths, identity)
+	}
+	if identity.Ecosystem == "rust" {
+		return validateRustMaintenanceDelta(root, baseline, paths, identity)
 	}
 	seen := map[string]bool{}
 	for _, path := range paths {
@@ -151,6 +155,56 @@ func ValidateMaintenanceTestDelta(root string, delta map[string]any, identity Ma
 					return err
 				}
 			}
+		}
+	}
+	return nil
+}
+
+func validateRustMaintenanceDelta(root, baseline string, paths []string, identity MaintenanceTestIdentity) error {
+	if identity.Rust == nil || strings.TrimSpace(identity.Rust.Crate) == "" {
+		return errors.New("recorded Rust package is unavailable")
+	}
+	project := strings.Trim(strings.ReplaceAll(identity.Module, `\`, "/"), "/")
+	if project == "." {
+		project = ""
+	}
+	manifest := filepath.ToSlash(filepath.Join(filepath.FromSlash(project), "Cargo.toml"))
+	listing, err := proc.Hide(exec.Command("git", "-C", root, "ls-tree", "-r", "-z", baseline, "--", manifest)).Output()
+	if err != nil || len(listing) == 0 {
+		return errors.New("cannot inspect baseline Rust package manifest")
+	}
+	seen := map[string]bool{}
+	for _, raw := range paths {
+		name := strings.ReplaceAll(raw, `\`, "/")
+		clean := filepath.ToSlash(filepath.Clean(name))
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if clean == "." || strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") || clean != name || seen[key] {
+			return fmt.Errorf("invalid or duplicate maintenance path %q", raw)
+		}
+		seen[key] = true
+		if !withinMaintenancePath(project, clean) {
+			return fmt.Errorf("Rust maintenance test is outside selected package: %q", raw)
+		}
+		rel := maintenanceProjectRelative(project, clean)
+		if !maintenanceRustTestPath(filepath.FromSlash(rel)) {
+			return fmt.Errorf("Rust maintenance may add only integration files directly under tests/: %q", raw)
+		}
+		listing, err := proc.Hide(exec.Command("git", "-C", root, "ls-tree", "-r", "-z", baseline, "--", clean)).Output()
+		if err != nil || len(listing) != 0 {
+			return fmt.Errorf("maintenance may add only new Rust integration-test files: %q", raw)
+		}
+		if err := rejectMaintenanceSymlinkParents(root, clean); err != nil {
+			return err
+		}
+		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(clean)))
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("maintenance Rust test is not a regular file: %q", raw)
+		}
+		if err := checkMaintenanceMode(root, baseline, clean); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -703,7 +757,7 @@ func constructorOnly(body *ast.BlockStmt) bool {
 
 // addedMaintenanceTests attributes execution only to declarations in new files.
 func addedMaintenanceTests(root, module, ecosystem string, delta map[string]any) ([]string, error) {
-	if ecosystem == "python" || ecosystem == "javascript" {
+	if ecosystem == "python" || ecosystem == "javascript" || ecosystem == "rust" {
 		paths, ok := maintenancePaths(delta["changed_paths"])
 		if !ok {
 			return nil, fmt.Errorf("added %s test paths unavailable", ecosystem)

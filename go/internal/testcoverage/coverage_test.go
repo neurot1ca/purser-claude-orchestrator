@@ -14,21 +14,32 @@ import (
 
 func TestMeasureProjectRequiresEveryPresentEcosystemToReachTarget(t *testing.T) {
 	for _, tc := range []struct {
-		name, goStatus, pythonStatus, jsStatus, want string
-		goPresent                                    bool
+		name, goStatus, pythonStatus, jsStatus, rustStatus, want string
+		goPresent, rustPresent                                   bool
 	}{
-		{"Python unknown", "target_reached", "unknown", "target_reached", "unknown", true},
-		{"Go unknown", "unknown", "target_reached", "target_reached", "unknown", true},
-		{"all reached", "target_reached", "target_reached", "target_reached", "target_reached", true},
-		{"Go absent", "unknown", "target_reached", "target_reached", "target_reached", false},
-		{"JavaScript below target", "target_reached", "target_reached", "measured", "measured", true},
+		{"Python unknown", "target_reached", "unknown", "target_reached", "target_reached", "unknown", true, true},
+		{"Go unknown", "unknown", "target_reached", "target_reached", "target_reached", "unknown", true, true},
+		{"Rust unknown", "target_reached", "target_reached", "target_reached", "unknown", "unknown", true, true},
+		{"all reached", "target_reached", "target_reached", "target_reached", "target_reached", "target_reached", true, true},
+		{"Go absent", "unknown", "target_reached", "target_reached", "target_reached", "target_reached", false, true},
+		{"Rust below target", "target_reached", "target_reached", "target_reached", "measured", "measured", true, true},
+		{"no Rust package", "target_reached", "target_reached", "target_reached", "unknown", "target_reached", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := jsScratch(t)
+			if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v %s", err, out)
+			}
 			writePythonProject(t, root, map[string]string{
 				"python/pytest.ini": "[pytest]\n", "python/app.py": "value=1\n", "python/test_app.py": "def test_value(): assert True\n",
 				"js/package.json": "{}", "js/app.js": "exports.value=1;", "js/app.test.js": "test('value',()=>{});",
 			})
+			if tc.rustPresent {
+				writePythonProject(t, root, map[string]string{"rust/Cargo.toml": "[package]\nname='test-crate'\nversion='0.1.0'\n"})
+				if out, err := exec.Command("git", "-C", root, "add", "-A").CombinedOutput(); err != nil {
+					t.Fatalf("git add: %v %s", err, out)
+				}
+			}
 			var calls []string
 			measure := func(ecosystem, status string) Evidence {
 				calls = append(calls, ecosystem)
@@ -43,19 +54,73 @@ func TestMeasureProjectRequiresEveryPresentEcosystemToReachTarget(t *testing.T) 
 				},
 				func(context.Context, string, string, time.Duration, float64) Evidence {
 					return measure("javascript", tc.jsStatus)
+				},
+				func(context.Context, string, string, time.Duration, float64) Evidence {
+					return measure("rust", tc.rustStatus)
 				})
-			if got.Status != tc.want || got.Ecosystem != "javascript" || strings.Join(calls, ",") != "go,python,javascript" {
-				t.Fatalf("selection=%+v calls=%v; want JavaScript %s", got, calls, tc.want)
+			wantCalls := "go,python,javascript"
+			if tc.rustPresent {
+				wantCalls += ",rust"
+			}
+			wantEcosystem := "javascript"
+			if tc.rustPresent {
+				wantEcosystem = "rust"
+			}
+			if got.Status != tc.want || got.Ecosystem != wantEcosystem || strings.Join(calls, ",") != wantCalls {
+				t.Fatalf("selection=%+v calls=%v; want %s %s", got, calls, wantEcosystem, tc.want)
 			}
 			if tc.want == "unknown" {
 				reasons := strings.Join(got.NotMeasured, "; ")
-				for _, want := range []string{"go " + tc.goStatus, "python " + tc.pythonStatus, "javascript " + tc.jsStatus, "go detail", "python detail", "javascript detail"} {
+				for _, want := range []string{"go " + tc.goStatus, "python " + tc.pythonStatus, "javascript " + tc.jsStatus, "rust " + tc.rustStatus, "go detail", "python detail", "javascript detail", "rust detail"} {
 					if !strings.Contains(reasons, want) {
 						t.Errorf("NotMeasured=%v omits %q", got.NotMeasured, want)
 					}
 				}
 			}
 		})
+	}
+}
+
+func TestMeasureProjectRequiresTrustForRust(t *testing.T) {
+	root := jsScratch(t)
+	jsGit(t, root, "init", "-q")
+	writePythonProject(t, root, map[string]string{"Cargo.toml": "[package]\nname='trusted-fixture'\nversion='0.1.0'\n"})
+	jsGit(t, root, "add", "-A")
+	trustCalls := 0
+	got := measureProject(context.Background(), root, root, false, time.Minute, 90,
+		func(context.Context, string, time.Duration, float64) (Evidence, bool) {
+			return Unknown("go", "", GoFlags), false
+		},
+		func(context.Context, string, string, time.Duration, float64) Evidence {
+			t.Fatal("Python measurement ran without a candidate")
+			return Evidence{}
+		},
+		func(context.Context, string, string, time.Duration, float64) Evidence {
+			t.Fatal("JavaScript measurement ran without a candidate")
+			return Evidence{}
+		},
+		func(context.Context, string, string, time.Duration, float64) Evidence {
+			trustCalls++
+			return Evidence{Ecosystem: "rust", Status: "measured"}
+		})
+	if got.Ecosystem != "rust" || got.Status != "unknown" || !strings.Contains(got.Reason, "Rust measurement needs the project to be trusted") || trustCalls != 0 {
+		t.Fatalf("untrusted Rust selection=%+v Rust measurement calls=%d", got, trustCalls)
+	}
+}
+
+func TestRustSelectionNotMeasuredContainsOnlyOtherCandidateReasons(t *testing.T) {
+	root := jsScratch(t)
+	writePythonProject(t, root, map[string]string{
+		"rustpkg/Cargo.toml": "[package]\nname='fixture'\nversion='0.1.0'\n",
+		"rustpkg/src/lib.rs": "pub fn value() -> i32 { 1 }\n",
+	})
+	got := measureProject(context.Background(), root, root, true, time.Minute, 90,
+		measureGoModule, MeasurePythonProject, MeasureJavaScriptPackage,
+		func(context.Context, string, string, time.Duration, float64) Evidence {
+			return Evidence{Ecosystem: "rust", Scope: "rustpkg", Status: "measured"}
+		})
+	if got.Status != "measured" || strings.Join(got.NotMeasured, ",") != "Go: no Go modules found" {
+		t.Fatalf("Rust selection=%+v", got)
 	}
 }
 

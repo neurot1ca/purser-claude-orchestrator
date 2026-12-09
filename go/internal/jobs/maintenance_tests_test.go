@@ -192,6 +192,62 @@ func TestJavaScriptMaintenanceDeltaRejectsManifestAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestRustMaintenanceDeltaAllowsOnlyNewPackageIntegrationTests(t *testing.T) {
+	root := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := proc.Hide(exec.Command("git", append([]string{"-C", root}, args...)...)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "-q")
+	run("config", "user.name", "fixture")
+	run("config", "user.email", "fixture@example.invalid")
+	write(t, filepath.Join(root, "Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n")
+	write(t, filepath.Join(root, "Cargo.lock"), "version = 3\n")
+	write(t, filepath.Join(root, "src", "lib.rs"), "pub fn value() -> i32 { 1 }\n")
+	write(t, filepath.Join(root, "tests", "old.rs"), "#[test]\nfn old() { assert_eq!(1, 1); }\n")
+	run("add", "-A")
+	run("commit", "-qm", "baseline")
+	baseline := run("rev-parse", "HEAD")
+	id := MaintenanceTestIdentity{JobID: "job", RecordedID: "job", RecordedBy: "host", Ecosystem: "rust", Rust: &testcoverage.RustConfig{Crate: "fixture"}}
+	check := func(path string) error {
+		t.Helper()
+		return ValidateMaintenanceTestDelta(root, map[string]any{"status": "OK", "baseline_head": baseline, "changed_paths": []string{path}}, id)
+	}
+	write(t, filepath.Join(root, "tests", "new.rs"), "#[test]\nfn new_test() { assert_eq!(1, 1); }\n")
+	if err := check("tests/new.rs"); err != nil {
+		t.Fatalf("valid Rust integration test rejected: %v", err)
+	}
+	for _, path := range []string{"src/lib.rs", "tests/old.rs", "tests/nested/new.rs", "Cargo.toml", "Cargo.lock", "outside/tests/new.rs"} {
+		if err := check(path); err == nil {
+			t.Errorf("unsafe Rust changed path %q accepted", path)
+		}
+	}
+}
+
+func TestRustMaintenanceDeltaSubdirectoryScope(t *testing.T) {
+	root := jobsScratchDir(t, "rust-delta-")
+	git(t, root, "init", "-q")
+	write(t, filepath.Join(root, "rustpkg", "Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n")
+	git(t, root, "add", "-A")
+	data, err := proc.Hide(exec.Command("git", "-C", root, "write-tree")).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := strings.TrimSpace(string(data))
+	write(t, filepath.Join(root, "rustpkg", "tests", "added.rs"), "#[test] fn added() { assert!(true); }\n")
+	id := MaintenanceTestIdentity{JobID: "job", RecordedID: "job", RecordedBy: "host", Module: "rustpkg", Ecosystem: "rust", Rust: &testcoverage.RustConfig{Crate: "fixture"}}
+	for _, path := range []string{"rustpkg/tests/added.rs", "x.rs", "outside/tests/added.rs"} {
+		err := ValidateMaintenanceTestDelta(root, map[string]any{"status": "OK", "baseline_head": baseline, "changed_paths": []string{path}}, id)
+		if (err == nil) != (path == "rustpkg/tests/added.rs") {
+			t.Errorf("path=%q err=%v", path, err)
+		}
+	}
+}
+
 func TestMaintenanceTestPathRecognition(t *testing.T) {
 	for _, path := range []string{"x_test.go", "test_a.py", "a_test.py", "a.test.ts", "a.spec.js", "testdata/fixture.json"} {
 		if !maintenanceTestPath(path) {

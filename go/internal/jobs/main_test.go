@@ -11,6 +11,13 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	home, _ := os.UserHomeDir()
+	for key, dir := range map[string]string{"RUSTUP_HOME": ".rustup", "CARGO_HOME": ".cargo"} {
+		path := filepath.Join(home, dir)
+		if info, err := os.Stat(path); home != "" && os.Getenv(key) == "" && err == nil && info.IsDir() {
+			_ = os.Setenv(key, path)
+		}
+	}
 	if len(os.Args) > 1 && os.Args[1] == "supervisor" {
 		os.Exit(DurableSupervisorMain(os.Args[2:]))
 	}

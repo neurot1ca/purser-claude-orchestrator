@@ -423,6 +423,8 @@ func measuredScopeLimitations(limitations string, evidence testcoverage.Evidence
 		label = "Python project"
 	case "javascript":
 		label = "JavaScript package"
+	case "rust":
+		label = "Rust package"
 	}
 	limitations = label + " " + evidence.Scope + " measured. " + limitations
 	if len(evidence.NotMeasured) != 0 {

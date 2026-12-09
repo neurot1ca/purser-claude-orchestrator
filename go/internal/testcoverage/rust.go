@@ -45,6 +45,7 @@ func MeasureRustPackage(ctx context.Context, worktree string, timeout time.Durat
 		return r
 	}
 	var reasons []string
+	var reached Evidence
 	for _, p := range ps {
 		measured := runRustEvidence(ctx, worktree, p, nil)
 		if measured.Status != "measured" {
@@ -52,12 +53,16 @@ func MeasureRustPackage(ctx context.Context, worktree string, timeout time.Durat
 			continue
 		}
 		if target > 0 && 100*float64(measured.Counts.Covered)/float64(measured.Counts.Executable) >= target {
+			reached = measured
 			continue
 		}
 		return measured
 	}
 	if len(reasons) > 0 {
 		r.Reason = "no usable Rust package below target: " + strings.Join(reasons, "; ")
+	} else if reached.Status == "measured" {
+		reached.Status = "target_reached"
+		return reached
 	} else {
 		r.Reason = "no Rust package below target"
 	}
@@ -239,11 +244,17 @@ func runRustEvidence(ctx context.Context, worktree string, p rustPackage, cfg *R
 	if cfg.Lock == "" {
 		cfg.Lock = rustFileHash(filepath.Join(filepath.Dir(manifest), "Cargo.lock"))
 	}
-	data, _, err := executeRust(ctx, worktree, p, cfg, nil)
+	data, junit, err := executeRust(ctx, worktree, p, cfg, nil)
 	if err != nil {
 		r.Reason = err.Error()
 		return r
 	}
+	r.Tests, err = parseRustJUnit(junit, p.crate, nil)
+	if err != nil || len(r.Tests) == 0 {
+		r.Reason = "Rust full run reported no passing tests or invalid JUnit"
+		return r
+	}
+	r.JSONOutput = string(junit)
 	c, lines, _, err := parseRustLCOV(data, filepath.Join(worktree, filepath.FromSlash(p.root)))
 	if err != nil {
 		r.Reason = "invalid Rust LCOV: " + shortReason(err.Error())
@@ -378,7 +389,7 @@ func parseRustJUnit(data []byte, crate string, targets []string) ([]string, erro
 				if c.Name == "" {
 					return errors.New("JUnit case has no name")
 				}
-				if allowed[s.Name] && c.Failure == nil && c.Error == nil && c.Skipped == nil {
+				if (allowed[s.Name] || len(targets) == 0 && (s.Name == crate || strings.HasPrefix(s.Name, crate+"::"))) && c.Failure == nil && c.Error == nil && c.Skipped == nil {
 					passed = append(passed, s.Name+"/"+c.Name)
 				}
 			}

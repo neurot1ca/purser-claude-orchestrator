@@ -1743,6 +1743,40 @@ func selectMaintenanceValidation(stateRoot string, record applyValidation) (main
 		}
 		return maintenanceValidation{command: &maintenanceValidationCommand{label: "javascript", dir: project, args: append([]string{node}, args...), env: env}}, nil
 	}
+	if evidence.Before.Ecosystem == "rust" {
+		cfg := evidence.Before.Rust
+		if cfg == nil || strings.TrimSpace(cfg.Crate) == "" {
+			return maintenanceValidation{}, errors.New("maintenance Rust package is unavailable")
+		}
+		projectRel := filepath.Clean(filepath.FromSlash(evidence.Before.Scope))
+		if filepath.IsAbs(projectRel) || projectRel == ".." || strings.HasPrefix(projectRel, ".."+string(os.PathSeparator)) {
+			return maintenanceValidation{}, errors.New("maintenance Rust package is outside the repository")
+		}
+		project, projectErr := filepath.Abs(filepath.Join(repo, projectRel))
+		if projectErr != nil || !validationPathWithin(repo, project) {
+			return maintenanceValidation{}, errors.New("maintenance Rust package is outside the repository")
+		}
+		if info, statErr := os.Stat(project); statErr != nil || !info.IsDir() {
+			return maintenanceValidation{}, errors.New("maintenance Rust package no longer exists")
+		}
+		if info, statErr := os.Stat(cfg.Cargo); statErr != nil || info.IsDir() {
+			return maintenanceValidation{}, errors.New("maintenance Cargo executable no longer exists")
+		}
+		args := []string{"nextest", "run", "--locked", "--offline"}
+		for _, name := range record.Paths {
+			path := filepath.Clean(filepath.FromSlash(name))
+			full := filepath.Join(repo, path)
+			packagePath, relErr := filepath.Rel(project, full)
+			if filepath.IsAbs(path) || relErr != nil || !validationPathWithin(project, full) || !maintenanceRustTestPath(packagePath) {
+				return maintenanceValidation{}, fmt.Errorf("changed path %q is outside the selected Rust integration tests", name)
+			}
+			args = append(args, "--test", strings.TrimSuffix(filepath.Base(path), ".rs"))
+		}
+		if len(record.Paths) == 0 {
+			return maintenanceValidation{}, errors.New("maintenance record has no added Rust integration tests")
+		}
+		return maintenanceValidation{command: &maintenanceValidationCommand{label: "rust", dir: project, args: append([]string{cfg.Cargo}, args...)}}, nil
+	}
 	if strings.TrimSpace(evidence.Before.Scope) == "" {
 		return maintenanceValidation{}, errors.New("maintenance evidence names no Go module")
 	}
@@ -1804,6 +1838,10 @@ func selectMaintenanceValidation(stateRoot string, record applyValidation) (main
 		specs = append(specs, module+"|"+pkg)
 	}
 	return maintenanceValidation{root: repo, modules: []string{module}, packages: specs, goPath: goPath}, nil
+}
+
+func maintenanceRustTestPath(path string) bool {
+	return filepath.ToSlash(filepath.Dir(path)) == "tests" && filepath.Ext(path) == ".rs"
 }
 
 func maintenanceJavaScriptTestPath(path string) bool {

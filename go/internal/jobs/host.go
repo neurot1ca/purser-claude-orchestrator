@@ -653,6 +653,12 @@ func runHostGeneration(dir, jobID string, generation int64, token string, option
 		} else if maintenanceRun.Before.Ecosystem == "javascript" {
 			project := maintenanceRun.Before.Scope
 			prompt += fmt.Sprintf("\n\nHost-selected JavaScript package: %s. Add only new package-local .test or .spec files matching the package Jest test rules. Do not edit production files, package.json, lockfiles, Jest/Babel/TypeScript configuration, snapshots, or files outside this package.", project)
+		} else if maintenanceRun.Before.Ecosystem == "rust" {
+			project := maintenanceRun.Before.Scope
+			if project == "" {
+				project = "."
+			}
+			prompt += fmt.Sprintf("\n\nHost-selected Rust package: %s. Add only a new integration test file directly in this package's tests/ directory. Do not edit src/, existing tests, Cargo.toml, Cargo.lock, or files outside this package.", project)
 		} else {
 			module := maintenanceRun.Before.Scope
 			prompt += fmt.Sprintf("\n\nHost-selected Go module: %s. Add only new _test.go files in production package directories under this module. Do not edit existing files or anything outside this module.", module)
@@ -1422,7 +1428,7 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 	if run.Before.Python != nil {
 		interpreter = run.Before.Python.Interpreter
 	}
-	identity := MaintenanceTestIdentity{JobID: run.JobID, RecordedID: run.JobID, RecordedBy: "host", Module: run.Before.Scope, Ecosystem: run.Before.Ecosystem, Interpreter: interpreter, JavaScript: run.Before.JavaScript}
+	identity := MaintenanceTestIdentity{JobID: run.JobID, RecordedID: run.JobID, RecordedBy: "host", Module: run.Before.Scope, Ecosystem: run.Before.Ecosystem, Interpreter: interpreter, JavaScript: run.Before.JavaScript, Rust: run.Before.Rust}
 	if err := ValidateMaintenanceTestDelta(worktree, delta, identity); err != nil {
 		return err
 	}
@@ -1476,7 +1482,7 @@ func verifyMaintenanceTests(ctx context.Context, path, worktree string, run *Mai
 		return fmt.Errorf("added %s tests did not pass identically in both targeted runs", run.Before.Ecosystem)
 	}
 	run.AddedTests = executed1
-	if run.Before.Ecosystem == "python" || run.Before.Ecosystem == "javascript" {
+	if run.Before.Ecosystem == "python" || run.Before.Ecosystem == "javascript" || run.Before.Ecosystem == "rust" {
 		for _, identity := range run.AddedTests {
 			if !afterTests[identity] {
 				return fmt.Errorf("added %s test did not pass in the full after-run: %s", run.Before.Ecosystem, identity)

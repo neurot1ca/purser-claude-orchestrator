@@ -36,6 +36,14 @@ func TestParseRustJUnitAttributesOnlyPassingNewTargets(t *testing.T) {
 	}
 }
 
+func TestParseRustJUnitFullRunPreservesPassingTests(t *testing.T) {
+	xml := `<testsuites><testsuite name="demo"><testcase name="unit"/></testsuite><testsuite name="demo::added"><testcase name="new"/><testcase name="ignored"><skipped/></testcase></testsuite><testsuite name="other::x"><testcase name="unrelated"/></testsuite></testsuites>`
+	passed, err := parseRustJUnit([]byte(xml), "demo", nil)
+	if err != nil || strings.Join(passed, ",") != "demo/unit,demo::added/new" {
+		t.Fatalf("full-run tests=%v err=%v", passed, err)
+	}
+}
+
 func TestDiscoverRustPackagesUsesTrackedCargoPackages(t *testing.T) {
 	root := t.TempDir()
 	cmd := exec.Command("git", "init", "-q")

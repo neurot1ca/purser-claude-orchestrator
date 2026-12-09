@@ -33,7 +33,25 @@ func TestHostFakeWorker(t *testing.T) {
 	output := os.Args[len(os.Args)-1]
 	mode := os.Getenv("PURSER_HOST_FAKE_MODE")
 	if mode == "maintenance" {
-		if os.Getenv("PURSER_HOST_MAINTENANCE_JAVASCRIPT") == "1" {
+		if os.Getenv("PURSER_HOST_MAINTENANCE_RUST") == "1" {
+			path := filepath.Join("rustpkg", "tests", "added.rs")
+			code := "#[test]\nfn choose_false() { assert_eq!(rust_fixture::choose(false), 0); }\n"
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(code), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if capture := os.Getenv("PURSER_HOST_FAKE_STDIN_CAPTURE"); capture != "" {
+				prompt, err := io.ReadAll(os.Stdin)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(capture, prompt, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		} else if os.Getenv("PURSER_HOST_MAINTENANCE_JAVASCRIPT") == "1" {
 			path := filepath.Join("pkg", "src", "added.test.js")
 			code := "const {choose}=require('../app'); test('choose false',()=>expect(choose(false)).toBe(0));\n"
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -701,6 +719,101 @@ func TestHostMaintenanceFallsThroughToTrustedJavaScript(t *testing.T) {
 	job.Get("maintenanceTests", &run)
 	if status != "SUCCEEDED" || run.Before.Ecosystem != "javascript" || run.Before.Scope != "pkg" || run.NewTests != 1 || run.GainedLines <= 0 {
 		t.Fatalf("trusted JavaScript maintenance did not gain lines: state=%s code=%s run=%+v", status, code, run)
+	}
+}
+
+func TestHostMaintenanceFallsThroughToTrustedRust(t *testing.T) {
+	cargo, err := exec.LookPath("cargo")
+	if err != nil {
+		t.Skip("cargo is unavailable")
+	}
+	for _, tool := range []string{"llvm-cov", "nextest"} {
+		cmd := exec.Command(cargo, tool, "--version")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Skipf("cargo %s is unavailable: %v: %s", tool, err, strings.TrimSpace(string(output)))
+		}
+	}
+	cargo, err = filepath.Abs(cargo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := jobsScratchDir(t, "maintenance-rust-host-")
+	repo, state := filepath.Join(base, "repo"), filepath.Join(base, "state")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := proc.Hide(exec.Command("git", append([]string{"-c", "core.longpaths=true", "-C", repo}, args...)...)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("config", "core.autocrlf", "false")
+	write(t, filepath.Join(repo, "rustpkg", "Cargo.toml"), "[package]\nname = \"rust_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+	write(t, filepath.Join(repo, "rustpkg", "Cargo.lock"), "version = 3\n\n[[package]]\nname = \"rust_fixture\"\nversion = \"0.1.0\"\n")
+	write(t, filepath.Join(repo, "rustpkg", "src", "lib.rs"), "pub fn choose(ok: bool) -> i32 {\n    if ok {\n        1\n    } else {\n        0\n    }\n}\n")
+	write(t, filepath.Join(repo, "rustpkg", "tests", "existing.rs"), "#[test]\nfn choose_true() { assert_eq!(rust_fixture::choose(true), 1); }\n")
+	git("add", "-A")
+	git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
+	head := git("rev-parse", "HEAD")
+	snapshot, err := ledger.CheckoutSnapshot(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := filepath.Join(base, "userhome")
+	t.Setenv("HOME", user)
+	t.Setenv("USERPROFILE", user)
+	t.Setenv("APPDATA", user)
+	write(t, filepath.Join(user, ".orchestrator", "config.toml"), fmt.Sprintf("schema_version = 1\n[trust]\npaths = [%q]\n", filepath.ToSlash(repo)))
+	t.Setenv("PURSER_HOST_FAKE_WORKER", "1")
+	t.Setenv("PURSER_HOST_FAKE_MODE", "maintenance")
+	t.Setenv("PURSER_HOST_MAINTENANCE_RUST", "1")
+	promptCapture := filepath.Join(base, "worker-prompt.txt")
+	t.Setenv("PURSER_HOST_FAKE_STDIN_CAPTURE", promptCapture)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	_, _, err = Start(state, map[string]any{"call": "00000000-0000-4000-8000-000000000004", "cwd": repo, "worktree": true, "sandbox": "workspace-write", "jobPhase": "implementation", "prompt": "Write behavior tests toward coverage_target_pct 90", "timeoutSeconds": 900}, StartOptions{Validation: StartValidationOptions{Agent: "codex", FixedAgent: true}, Launch: func(jobID string, generation int64, token string) error {
+		id = jobID
+		markers := filepath.Join(state, "maintenance", "jobs")
+		if err := os.MkdirAll(markers, 0700); err != nil {
+			return err
+		}
+		writeHostTestJSON(t, filepath.Join(markers, id+".json"), MaintenanceTestRun{JobID: id, BaselineHead: head, BaselineSnapshot: snapshot, Target: 90})
+		options := HostOptions{HostContained: true, WorkerCommand: func(args LaunchArgs) ([]string, error) {
+			return []string{executable, "-test.run=^TestHostFakeWorker$", "--", args.OutputPath}, nil
+		}}
+		_, err := RunHostGeneration(filepath.Join(state, "codex_exec_mcp", "jobs"), id, generation, token, options)
+		return err
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := Read(filepath.Join(state, "codex_exec_mcp", "jobs", id+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status, code string
+	var run MaintenanceTestRun
+	job.Get("state", &status)
+	job.Get("errorCode", &code)
+	job.Get("maintenanceTests", &run)
+	if status != "SUCCEEDED" || run.Before.Ecosystem != "rust" || run.Before.Scope != "rustpkg" || run.NewTests != 1 || run.GainedLines <= 0 {
+		var message string
+		job.Get("message", &message)
+		t.Fatalf("trusted Rust maintenance did not gain lines: state=%s code=%s message=%s run=%+v", status, code, message, run)
+	}
+	if !testcoverage.Compatible(run.Before, run.After) || run.BaselineTestsPassedAgain != 1 || !sameStrings(run.AddedTests, run.ExecutedTests) || !sameStrings(run.AddedTests, run.ExecutedTestsSecond) || strings.Join(run.Before.NotMeasured, ",") != "Go: no Go modules found" {
+		t.Fatalf("Rust full-run preservation or repeated attribution failed: %+v", run)
+	}
+	prompt, err := os.ReadFile(promptCapture)
+	if err != nil || !strings.Contains(string(prompt), "new integration test file directly in this package's tests/ directory") || !strings.Contains(string(prompt), "Do not edit src/, existing tests, Cargo.toml, Cargo.lock") {
+		t.Fatalf("Rust worker prompt=%q err=%v", prompt, err)
 	}
 }
 

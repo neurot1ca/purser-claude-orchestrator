@@ -93,7 +93,7 @@ func testPatchEvidence(state, root, id string, baseline maintenanceBaseline, rev
 	if run.Before.Python != nil {
 		interpreter = run.Before.Python.Interpreter
 	}
-	if err = jobs.ValidateMaintenanceTestDelta(worktree, delta, jobs.MaintenanceTestIdentity{JobID: id, RecordedID: recordedID, RecordedBy: source, Module: run.Before.Scope, Ecosystem: run.Before.Ecosystem, Interpreter: interpreter, JavaScript: run.Before.JavaScript}); err != nil {
+	if err = jobs.ValidateMaintenanceTestDelta(worktree, delta, jobs.MaintenanceTestIdentity{JobID: id, RecordedID: recordedID, RecordedBy: source, Module: run.Before.Scope, Ecosystem: run.Before.Ecosystem, Interpreter: interpreter, JavaScript: run.Before.JavaScript, Rust: run.Before.Rust}); err != nil {
 		return nil, err
 	}
 	revision, err := ledger.JobChangedPathsSHA256(worktree, snapshot)

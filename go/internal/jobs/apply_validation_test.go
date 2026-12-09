@@ -215,6 +215,48 @@ func TestMaintenanceApplyValidationSelectsOnlyRecordedJavaScriptTests(t *testing
 	}
 }
 
+func TestMaintenanceApplyValidationSelectsOnlyRecordedRustIntegrationTests(t *testing.T) {
+	root, repo, record := validationFixture(t, nil)
+	write(t, filepath.Join(repo, "pkg", "Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n")
+	write(t, filepath.Join(repo, "pkg", "src", "lib.rs"), "pub fn value() -> i32 { 1 }\n")
+	git(t, repo, "add", "--all")
+	git(t, repo, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "rust baseline")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &testcoverage.RustConfig{Cargo: executable, Crate: "fixture"}
+	evidence := MaintenanceTestRun{JobID: record.JobID, Before: testcoverage.Evidence{Ecosystem: "rust", Scope: "pkg", Rust: cfg}}
+	jobDir := filepath.Join(root, "codex_exec_mcp", "jobs")
+	if err := os.MkdirAll(jobDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]any{"jobId": record.JobID, "maintenanceTests": evidence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(jobDir, record.JobID+".json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(repo, "pkg", "tests", "added.rs"), "#[test]\nfn new_test() { assert_eq!(1, 1); }\n")
+	record.Maintenance = true
+	record.Paths = []string{"pkg/tests/added.rs"}
+	selected, err := selectMaintenanceValidation(root, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := selected.command
+	if command == nil || command.label != "rust" || command.dir != filepath.Join(repo, "pkg") || !slices.Equal(command.args, []string{executable, "nextest", "run", "--locked", "--offline", "--test", "added"}) {
+		t.Fatalf("selected Rust validation=%+v", selected)
+	}
+	for _, path := range []string{"pkg/src/changed.rs", "pkg/tests/nested/added.rs", "pkg/Cargo.toml", "outside/tests/added.rs"} {
+		record.Paths = []string{path}
+		if _, err := selectMaintenanceValidation(root, record); err == nil {
+			t.Errorf("unsafe Rust changed path %q accepted", path)
+		}
+	}
+}
+
 func TestMaintenancePythonValidationRejectsMissingInterpreterOrProject(t *testing.T) {
 	root, _, record := validationFixture(t, nil)
 	record.Maintenance = true
