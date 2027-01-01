@@ -3,6 +3,11 @@
 Every plugin release (`.claude-plugin/plugin.json` version) gets an entry here
 before it is published.
 
+## 0.1.270 — 2027-01-01
+
+- **Fixed:** Asking for a consult in plain words now starts it: when Claude calls the consult skill itself, the question reaches the advisor and a failed start is reported instead of being lost.
+- **Fixed:** The update announcement is written in your language.
+
 ## 0.1.269 — 2026-12-09
 
 - **Added:** Background test maintenance now covers trusted Python (pytest), JavaScript/TypeScript (Jest) and Rust (cargo-llvm-cov with nextest) projects after Go, and handles repositories with several Go modules or mixed languages.
