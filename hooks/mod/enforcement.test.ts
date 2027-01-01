@@ -1,6 +1,8 @@
-import type { On } from 'claude-code'
+import type { EngineInterface, On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
-import { preRequest } from './enforcement.js'
+import { preRequest, register } from './enforcement.js'
+import { consultTurnComplete } from './consultwake.js'
+import { resetAutoCompactForTests } from './autocompact.js'
 
 const prompt = 'ORCH|task=t1|phase=implementation|route=normal'
 const options = { plugins: [
@@ -181,6 +183,70 @@ test('maps Go Post outputs for both hook events', options, async ($, on) => {
   expect(failure).toEqual({ additionalContext: ['outcome unknown'] })
   expect(toasts).toContain('Purser failure recorded')
   expect(JSON.parse(calls.at(1) ?? '')).toMatchObject({ hook_event_name: 'PostToolUseFailure', tool_use_id: 'post-call' })
+})
+
+test('consult Skill forwards exact args and returns the Go receipt', options, async ($, on) => {
+  const calls: string[] = []
+  const receipt = 'Consult started (job (model / effort)). The full answer will be linked when ready.'
+  stubGo(on, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: receipt } }), calls, [])
+  on('classic.PostToolUse', () => ({}))
+  const args = '  question\nwith exact spacing  '
+  const result = await $.classic.PostToolUse({
+    ...postEvent('PostToolUse'), tool_name: 'Skill', tool_input: { skill: 'purser:consult', args },
+  })
+  expect(JSON.parse(calls[0]!).tool_input.args).toBe(args)
+  expect(result.additionalContext).toContain(receipt)
+})
+
+// Invoke the classic handler directly so agent_id is not controlled by the test kit.
+test('consult Skill skips subagents and workers and only arms wake after a confirmed start', async () => {
+  resetAutoCompactForTests()
+  type Event = ReturnType<typeof postEvent> & { agent_id?: string }
+  const prior = { additionalContext: ['prior context'] }
+  let handler: ($: EngineInterface, e: Event, next: (e: Event) => Promise<typeof prior>) => Promise<typeof prior>
+  register(((event: string, fn: typeof handler) => {
+    if (event === 'classic.PostToolUse') handler = fn
+    return { catch: () => undefined }
+  }) as unknown as On)
+  const timers: (() => Promise<void>)[] = []
+  const calls: unknown[] = []
+  let mode = ''
+  const engine = {
+    plugin: { root: 'C:/consult-guard-test' },
+    env: { get: async (name: string) => ({ OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: 'AMD64', PURSER_WORKER: mode === 'worker' ? '1' : '' })[name] },
+    session: { cwd: async () => 'C:/repo', id: async () => 'session' },
+    clock: { after: (_delay: number, fire: () => Promise<void>) => { timers.push(fire) } },
+    process: { run: async (argv: string[]) => {
+      if (argv[1] === 'consult-wake') return { exitCode: 0, stdout: 'none' }
+      calls.push(argv)
+      if (mode === 'timeout') throw new Error('helper timed out')
+      return { exitCode: mode === 'failure' ? 1 : 0, stdout: JSON.stringify({ hookSpecificOutput: {
+        hookEventName: 'PostToolUse', additionalContext: 'Consult started (test receipt).',
+      } }) }
+    } },
+  } as unknown as EngineInterface
+  // Drain any request left by the receipt-mapping test before checking these calls.
+  consultTurnComplete(engine)
+  while (timers.length) await timers.shift()!()
+  for (mode of ['subagent', 'worker', 'failure', 'timeout', 'main-empty', 'main-absent']) {
+    calls.length = 0
+    const event: Event = { ...postEvent('PostToolUse'), tool_name: 'Skill', tool_input: { skill: 'purser:consult', args: 'question' } }
+    if (mode === 'subagent') event.agent_id = 'agent-1'
+    if (mode === 'main-empty') event.agent_id = ''
+    const result = await handler!(engine, event, async () => prior)
+    const skipped = mode === 'subagent' || mode === 'worker'
+    const started = mode.startsWith('main-')
+    expect(calls.length).toBe(skipped ? 0 : 1)
+    if (skipped) expect(result).toBe(prior)
+    if (mode === 'failure' || mode === 'timeout') {
+      expect(result.additionalContext[1]).toContain('Consult could not start:')
+      if (mode === 'timeout') expect(result.additionalContext[1]).toContain('start may be unconfirmed')
+    }
+    consultTurnComplete(engine)
+    expect(timers.length).toBe(started ? 1 : 0)
+    while (timers.length) await timers.shift()!()
+    expect(timers).toEqual([])
+  }
 })
 
 test('empty Go Post response passes through', options, async ($, on) => {

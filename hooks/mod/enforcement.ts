@@ -1,4 +1,5 @@
 import type { EngineInterface, On } from 'claude-code'
+import { noteConsultSkill } from './consultwake.js'
 type PostEvent = 'PostToolUse' | 'PostToolUseFailure'
 const editTools = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 const shellEditTools = new Set(['Bash', 'PowerShell'])
@@ -104,6 +105,23 @@ async function handlePostToolUse<E extends { tool_name: string; cwd: string; hoo
   event: PostEvent, $: EngineInterface, e: E, next: (e: E) => R | Promise<R>,
 ) {
   const prior = await next(e)
+  const skillInput = (e as E & { tool_input?: { skill?: unknown } }).tool_input
+  const consultSkill = event === 'PostToolUse' && e.tool_name === 'Skill' && skillInput?.skill === 'purser:consult'
+  if (consultSkill) {
+    if ((e as E & { agent_id?: unknown }).agent_id || await $.env.get('PURSER_WORKER') === '1') return prior
+    try {
+      const binary = await goBinary($)
+      const result = await $.process.run([binary, 'enforce'], { cwd: e.cwd, stdin: JSON.stringify(e), timeoutMs: 300000 })
+      if (result.exitCode !== 0) throw new Error(`helper exited with code ${result.exitCode}`)
+      const mapped = mapPostToolUse(event, result.stdout)
+      if (mapped.additionalContext?.some(text => text.startsWith('Consult started ('))) noteConsultSkill()
+      return mapped.additionalContext ? { ...prior, additionalContext: [...(prior.additionalContext ?? []), ...mapped.additionalContext] } : prior
+    } catch (error) {
+      const detail = error instanceof Error ? `${error.name} ${error.message}` : String(error)
+      const reason = /timeout|timed out/i.test(detail) ? 'timed out; start may be unconfirmed' : 'could not run or confirm start'
+      return { ...prior, additionalContext: [...(prior.additionalContext ?? []), `Consult could not start: helper ${reason}.`] }
+    }
+  }
   if (event === 'PostToolUse' && !postToolUseTools.has(e.tool_name)) return prior
   if (event === 'PostToolUseFailure' && !postToolUseFailureTools.has(e.tool_name)) return prior
   if (e.hookSpecificOutput?.hookEventName === event ||

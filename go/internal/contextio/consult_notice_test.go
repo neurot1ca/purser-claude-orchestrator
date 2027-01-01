@@ -41,6 +41,33 @@ func TestConsultPromptPreservesQuestionAndRejectsNearMatch(t *testing.T) {
 	}
 }
 
+func TestConsultSkillPostToolUseSharesStartAndReceipt(t *testing.T) {
+	old := consultStarter
+	defer func() { consultStarter = old }()
+	want := "  exact\nquestion 🙂  "
+	calls := 0
+	SetConsultStarter(func(session, cwd, question string) (string, error) {
+		calls++
+		if session != "s" || question != want || cwd == "" {
+			t.Fatalf("starter args = %q %q %q", session, cwd, question)
+		}
+		return "job (model / effort)", nil
+	})
+	other := SkillPostToolUse(map[string]any{"cwd": ".", "tool_input": map[string]any{"skill": "other", "args": want}})
+	if len(other) != 0 || calls != 0 {
+		t.Fatalf("other Skill handled: output=%s calls=%d", other, calls)
+	}
+	out := SkillPostToolUse(map[string]any{"cwd": ".", "session_id": "s", "tool_input": map[string]any{"skill": "purser:consult", "args": want}})
+	if calls != 1 || !strings.Contains(string(out), "Consult started (job (model / effort))") {
+		t.Fatalf("consult output=%s calls=%d", out, calls)
+	}
+	calls = 0
+	out = SkillPostToolUse(map[string]any{"tool_input": map[string]any{"skill": "purser:consult"}})
+	if calls != 0 || !strings.Contains(string(out), "Usage: /purser:consult <question>") {
+		t.Fatalf("missing args output=%s calls=%d", out, calls)
+	}
+}
+
 func TestConsultTerminalNoticeAndAcknowledgement(t *testing.T) {
 	root := t.TempDir()
 	project, id, session := strings.Repeat("b", 16), strings.Repeat("a", 64), "origin"

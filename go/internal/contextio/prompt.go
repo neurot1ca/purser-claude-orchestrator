@@ -18,6 +18,32 @@ func SetConsultStarter(start func(session, cwd, question string) (string, error)
 	consultStarter = start
 }
 
+// StartConsult formats the shared receipt for typed and Skill-triggered consults.
+func StartConsult(session, cwd, question string) string {
+	if strings.TrimSpace(question) == "" {
+		return "Usage: /purser:consult <question>"
+	}
+	if consultStarter == nil {
+		return "Consult unavailable: no consult starter is wired."
+	}
+	receipt, err := consultStarter(session, cwd, question)
+	if err != nil {
+		return "Consult could not start: " + err.Error()
+	}
+	return "Consult started (" + receipt + "). The full answer will be linked when ready. Do not answer, research, or summarize the question yourself; acknowledge the consult in one line only."
+}
+
+// SkillPostToolUse handles only a successful call to the exact consult Skill.
+func SkillPostToolUse(event map[string]any) []byte {
+	input, _ := event["tool_input"].(map[string]any)
+	if input["skill"] != "purser:consult" {
+		return nil
+	}
+	args, _ := input["args"].(string)
+	context := StartConsult(str(event["session_id"]), projectRoot(event), args)
+	return []byte(`{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":` + jsonString(context) + `}}`)
+}
+
 var planningWord = regexp.MustCompile(`(?i)\b(?:plans?|planning|planned|planla\w*|planı\w*|planın\w*|plan[ıiuü]\w*)\b`)
 var planToken = regexp.MustCompile(`(?i)/purser:plan\b`)
 
@@ -40,18 +66,7 @@ func UserPromptSubmit(event map[string]any, processStart time.Time) []byte {
 	repository := projectRoot(event)
 	consultContext := ""
 	if question, matched := consultQuestion(event["prompt"]); matched {
-		if strings.TrimSpace(question) == "" {
-			consultContext = "Usage: /purser:consult <question>"
-		} else if consultStarter == nil {
-			consultContext = "Consult unavailable: no consult starter is wired."
-		} else {
-			receipt, err := consultStarter(str(event["session_id"]), repository, question)
-			if err != nil {
-				consultContext = "Consult could not start: " + err.Error()
-			} else {
-				consultContext = "Consult started (" + receipt + "). The full answer will be linked when ready. Do not answer, research, or summarize the question yourself; acknowledge the consult in one line only."
-			}
-		}
+		consultContext = StartConsult(str(event["session_id"]), repository, question)
 	}
 	key := ""
 	statePath := ""

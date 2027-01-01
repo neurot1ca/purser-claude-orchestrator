@@ -2,7 +2,7 @@ import type { EngineInterface, On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import { register } from '../register.js'
 import { resetAutoCompactForTests } from './autocompact.js'
-import { CONSULT_WAKE_MARKER } from './consultwake.js'
+import { CONSULT_WAKE_MARKER, noteConsultSkill } from './consultwake.js'
 
 function engine(statuses: string[], failSubmit = false) {
   resetAutoCompactForTests()
@@ -66,6 +66,16 @@ test('real registration wakes once after a consult finishes while idle', async (
   expect(e.calls[0]?.slice(0, 6)).toEqual([
     'C:/test/bin/purser-hook-windows-amd64.exe', 'consult-wake', '--cwd', 'C:/repo with space', '--session', 'session-a',
   ])
+  expect(e.timers).toEqual([])
+})
+
+test('a successful consult Skill schedules the same idle wake', async () => {
+  const e = engine(['ready', 'none'])
+  noteConsultSkill()
+  await e.complete()
+  await e.tick()
+  await e.tick()
+  expect(e.submissions).toEqual([CONSULT_WAKE_MARKER])
   expect(e.timers).toEqual([])
 })
 

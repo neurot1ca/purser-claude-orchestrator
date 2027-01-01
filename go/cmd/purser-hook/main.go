@@ -119,6 +119,13 @@ func main() {
 	switch event["hook_event_name"] {
 	case "PostToolUse":
 		if enforcementMode {
+			if event["tool_name"] == "Skill" {
+				wireConsultStarter()
+				if output := contextio.SkillPostToolUse(event); len(output) > 0 {
+					_, _ = os.Stdout.Write(output)
+				}
+				return
+			}
 			response, failure := enforce.PostToolUse(event, stateRoot())
 			if response == nil {
 				response, failure = enforce.PostInternalError(event, stateRoot())

@@ -14,6 +14,8 @@ export function noteConsultPrompt(text: string) {
   if (/^\/purser:consult(?:\s|$)/u.test(text)) requested = true
 }
 
+export function noteConsultSkill() { requested = true }
+
 export function consultTurnComplete($: EngineInterface) {
   if (!requested) return
   requested = false
